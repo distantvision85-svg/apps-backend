@@ -1,0 +1,8 @@
+# Headless Cloud Run Python Dependencies (Gun-Smith Studio v84)
+numpy>=1.26.0
+pillow>=10.0.0
+opencv-python-headless>=4.9.0
+trimesh>=4.4.0
+build123d>=0.8.0
+manifold3d>=2.5.0
+rembg[cpu]>=2.0.59

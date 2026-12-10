@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pyo
+.git/
+.gitignore
+.venv/
+venv/
+*.zip
+*.bat
+apps_script/
+data/meshes/*.stl
+data/meshes/*.step
+data/meshes/*.glb
