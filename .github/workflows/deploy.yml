@@ -42,4 +42,4 @@ jobs:
             --min-instances 0 \
             --max-instances 2 \
             --update-env-vars "GSS_AUTH_USER=distantvision85@gmail.com" \
-            --set-secrets="GSS_AUTH_PASS=gss-auth-pass:latest,GSS_API_TOKEN=gss-api-token:latest"
+            --set-secrets="GSS_AUTH_PASS=gss-auth-pass:latest,GSS_API_TOKEN=gss-api-token:latest,GEMINI_API_KEY=gemini-api-key:latest"
