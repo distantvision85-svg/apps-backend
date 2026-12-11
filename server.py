@@ -41,6 +41,7 @@ from global_validator import propagate_footprint_local, run_global_validation
 from assembly_analyzer import analyze_assembly
 from photo_segmentation import get_segmentation_capabilities, trace_photo_contour
 from stock_audit import audit_and_repair
+from visual_critic import critique_and_refine
 from stock_rag import build_stock_design_prompt, infer_stock_category, select_benchmarks
 
 
@@ -428,6 +429,15 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     return self._send_json({"ok": True, "model": model, "text": text, "raw": g_res})
                 except _uerr.HTTPError as he:
                     return self._send_json({"ok": False, "error": f"Gemini HTTP {he.code}", "detail": he.read().decode("utf-8", "replace")[:400]}, status=502)
+
+            if path == "/api/stock/critique":
+                spec = body.get("spec")
+                if not isinstance(spec, dict):
+                    return self._send_json({"ok": False, "error": "Missing spec"}, status=400)
+                datums = body.get("action_datums") or {}
+                comp = compile_recipe({**datums, "stock_spec": spec}, output_dir=str(ROOT_DIR / "data" / "meshes"), formats=["stl"])
+                mp = (comp.get("exported") or {}).get("stl")
+                return self._send_json(critique_and_refine(spec, datums, mp or "", model=str(body.get("model") or "gemini-3.5-flash-lite")))
 
             if path == "/api/stock/audit":
                 if not isinstance(body.get("spec"), dict):
