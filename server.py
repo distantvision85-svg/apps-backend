@@ -40,6 +40,8 @@ from cad_engine import compile_recipe, get_cad_capabilities
 from global_validator import propagate_footprint_local, run_global_validation
 from assembly_analyzer import analyze_assembly
 from photo_segmentation import get_segmentation_capabilities, trace_photo_contour
+from stock_audit import audit_and_repair
+from stock_rag import build_stock_design_prompt, infer_stock_category, select_benchmarks
 
 
 def _execute_job_worker(job_type: str, payload: dict) -> dict:
@@ -365,6 +367,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 return self._send_json(result)
 
             if path == "/api/validate/global":
+                if isinstance(body.get("stock_spec"), dict):
+                    return self._send_json(audit_and_repair(body["stock_spec"], body.get("action_datums") or {}, auto_repair=bool(body.get("auto_repair", True))))
                 if body.get("async", True):
                     job = JOB_MANAGER.submit("validate_global", body)
                     return self._send_json(job, status=202)
@@ -418,6 +422,37 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         parts = (cands[0].get("content") or {}).get("parts") or []
                         text = "".join(p.get("text", "") for p in parts)
                     return self._send_json({"ok": True, "model": model, "text": text, "raw": g_res})
+                except _uerr.HTTPError as he:
+                    return self._send_json({"ok": False, "error": f"Gemini HTTP {he.code}", "detail": he.read().decode("utf-8", "replace")[:400]}, status=502)
+
+            if path == "/api/stock/audit":
+                if not isinstance(body.get("spec"), dict):
+                    return self._send_json({"ok": False, "error": "Missing spec object"}, status=400)
+                return self._send_json(audit_and_repair(body["spec"], body.get("action_datums") or {}, auto_repair=bool(body.get("auto_repair", True))))
+
+            if path == "/api/stock/design":
+                import urllib.request as _ureq, urllib.error as _uerr
+                api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+                if not api_key:
+                    return self._send_json({"ok": False, "error": "GEMINI_API_KEY not configured"}, status=503)
+                prompt = str(body.get("prompt") or "").strip()
+                if not prompt:
+                    return self._send_json({"ok": False, "error": "Missing prompt"}, status=400)
+                model = str(body.get("model") or "gemini-2.5-flash").strip()
+                datums = body.get("action_datums") if isinstance(body.get("action_datums"), dict) else {}
+                cat = infer_stock_category(prompt, body.get("category"))
+                benches = select_benchmarks(cat, prompt, limit=int(body.get("max_benchmarks", 3)))
+                si, up = build_stock_design_prompt(prompt, cat, datums, benches)
+                rb = {"systemInstruction": {"parts": [{"text": si}]}, "contents": [{"parts": [{"text": up}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.25}}
+                req = _ureq.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}", data=json.dumps(rb).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    gr = json.loads(_ureq.urlopen(req, timeout=45).read().decode())
+                    parts = (((gr.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                    raw_t = "".join(pt.get("text", "") for pt in parts).strip()
+                    aud = audit_and_repair(json.loads(raw_t), datums, auto_repair=bool(body.get("auto_repair", True)))
+                    return self._send_json({"ok": aud["ok"], "model": model, "category": cat, "benchmarks_used": [b.get("id") for b in benches], "spec": aud["spec"], "audit": {"ok": aud["ok"], "errors": aud["errors"], "repairs": aud["repairs"]}})
+                except json.JSONDecodeError as je:
+                    return self._send_json({"ok": False, "error": f"Invalid JSON: {je}", "raw_text": raw_t[:500]}, status=502)
                 except _uerr.HTTPError as he:
                     return self._send_json({"ok": False, "error": f"Gemini HTTP {he.code}", "detail": he.read().decode("utf-8", "replace")[:400]}, status=502)
 
