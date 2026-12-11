@@ -444,9 +444,22 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 benches = select_benchmarks(cat, prompt, limit=int(body.get("max_benchmarks", 3)))
                 si, up = build_stock_design_prompt(prompt, cat, datums, benches)
                 rb = {"systemInstruction": {"parts": [{"text": si}]}, "contents": [{"parts": [{"text": up}]}], "generationConfig": {"responseMimeType": "application/json"}}
-                req = _ureq.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}", data=json.dumps(rb).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                def _call_gemini(m):
+                    r = _ureq.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}", data=json.dumps(rb).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                    return json.loads(_ureq.urlopen(r, timeout=45).read().decode())
                 try:
-                    gr = json.loads(_ureq.urlopen(req, timeout=45).read().decode())
+                    try:
+                        gr = _call_gemini(model)
+                    except _uerr.HTTPError as he404:
+                        if he404.code != 404:
+                            raise
+                        ml = json.loads(_ureq.urlopen(f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}", timeout=15).read().decode()).get("models", [])
+                        cands_m = [x["name"].split("/")[-1] for x in ml if "generateContent" in (x.get("supportedGenerationMethods") or []) and "gemini" in x.get("name", "")]
+                        flash_m = [m for m in cands_m if "flash" in m and "lite" not in m and "tts" not in m and "image" not in m and "live" not in m] or cands_m
+                        if not flash_m:
+                            raise
+                        model = flash_m[-1]
+                        gr = _call_gemini(model)
                     parts = (((gr.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
                     raw_t = "".join(pt.get("text", "") for pt in parts).strip()
                     aud = audit_and_repair(json.loads(raw_t), datums, auto_repair=bool(body.get("auto_repair", True)))
