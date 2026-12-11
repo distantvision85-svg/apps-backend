@@ -41,7 +41,12 @@ def build_stock_design_prompt(prompt: str, category: str, action_datums: dict | 
     sys_inst = (
         f"You are a gunsmithing CAD engineer for Gun-Smith Studio. Return ONLY valid JSON matching the `{category}` schema "
         "(no markdown fences). Anchor stations to X=0 breech face, Y=0 bore centerline, Z=0 symmetry plane. "
-        "Respect action_datums (sidewall_margin_in >= 0.27 wood, >= 0.125 aluminum).\n"
+        "Respect action_datums (sidewall_margin_in >= 0.27 wood, >= 0.125 aluminum). "
+        "Enforce traditional stockmaking craft: (1) anchor wood lines to steel datums (bore centerline, breech face, recoil lug, guard screws, trigger); "
+        "(2) preserve flat vertical receiver cheeks with a crisp top wood-line rail all the way to the rear bridge before blending into an oval wrist; "
+        "(3) drop belly depth flush to bottom-metal flanges (0.06-0.10in recess) with a zero-gap rear trigger-guard tang; "
+        "(4) use angular stepped right-rail clearance for straight-pull actions vs teardrop recess for turn-bolts; "
+        "(5) keep grain/wrist cross-section strong (>=1.55 sq in) and match comb/heel drop to iron sights (vintage) vs optics (traditional/modern).\n"
         f"SCHEMA:\n{json.dumps(cat_schema, separators=(',', ':'))}"
     )
     user_p = f"REQUEST:\n{prompt}\n\nACTION_DATUMS:\n{json.dumps(action_datums)}\n\nBENCHMARKS:\n{json.dumps(benchmarks)}\n\nOutput JSON only."
