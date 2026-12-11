@@ -90,7 +90,11 @@ def _compile_with_build123d(recipe: dict, out_dir: Path, stem: str, formats: Lis
             bd.Ellipse(x_radius=w * 0.5, y_radius=h * 0.5)
         profiles.append(sk.sketch.faces()[0])
 
-    stock_solid = bd.loft(profiles, ruled=False)
+    if recipe.get("engine") == "prismatic_modular" or recipe.get("category") == "modern":
+        stock_solid = build_modern_chassis_solid(bd, recipe, s)
+    else:
+        stock_solid = bd.loft(profiles, ruled=False)
+        stock_solid = apply_organic_sculpt_ops(bd, stock_solid, recipe, s)
 
     # Steel-seat transform (v88: syncs live Steel/Stock alignment sliders 1:1 with viewport)
     so = recipe.get("steel_offset") or {}
