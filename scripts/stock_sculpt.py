@@ -107,6 +107,15 @@ def apply_organic_sculpt_ops(bd, stock_solid, recipe: dict, s: float = INCH_TO_M
                 groove = bd.Pos(-12.5 * s, -3.05 * s, -(0.85 * s + proj * 0.5)) * bd.Box(5.6 * s, undercut * 1.4, undercut * 1.6)
                 stock_solid = stock_solid - groove
 
+        # 2b. Craft comb-nose flutes (1.5in toe-aimed) + Shelhamer chinstrap fillet
+        if cat in ("traditional", "vintage"):
+            for sign in (-1.0, 1.0):
+                flute = bd.Pos(-10.1 * s, -0.78 * s, sign * 0.62 * s) * bd.Rot(0, 0, 18) * bd.Box(1.5 * s, 0.24 * s, 0.14 * s)
+                stock_solid = stock_solid - flute
+        if cat == "traditional":
+            chin = bd.Pos(-9.2 * s, -2.55 * s, 0.0) * bd.Box(0.85 * s, 0.12 * s, 1.25 * s)
+            stock_solid = stock_solid + chin
+
         # 3. Vintage hardware ops: finger grooves, cleaning-rod bore, crossbolts
         if cat == "vintage":
             if vhw.get("finger_grooves"):

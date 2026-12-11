@@ -56,8 +56,17 @@ def critique_and_refine(spec: dict, action_datums: dict, mesh_path: str, model: 
         "Clamp all numeric deltas to [-0.25, 0.25]."
     )
     rb = {"contents": [{"parts": [{"text": rubric}, {"inlineData": {"mimeType": "image/png", "data": png_b64}}]}], "generationConfig": {"responseMimeType": "application/json"}}
-    req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}", data=json.dumps(rb).encode(), headers={"Content-Type": "application/json"}, method="POST")
-    gr = json.loads(urllib.request.urlopen(req, timeout=45).read().decode())
+    import urllib.error
+    def _post(m):
+        rq = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}", data=json.dumps(rb).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        return json.loads(urllib.request.urlopen(rq, timeout=45).read().decode())
+    try:
+        gr = _post(model)
+    except urllib.error.HTTPError as e:
+        if e.code != 404: raise
+        ms = json.loads(urllib.request.urlopen(f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}", timeout=15).read().decode()).get("models", [])
+        cand = next((m["name"].split("/")[-1] for m in ms if "flash" in m.get("name", "") and "generateContent" in (m.get("supportedGenerationMethods") or [])), model)
+        gr = _post(cand)
     parts = (((gr.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
     crit = json.loads("".join(pt.get("text", "") for pt in parts).strip())
     deltas = crit.get("deltas") or {}
