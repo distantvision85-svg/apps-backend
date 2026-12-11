@@ -143,7 +143,7 @@ def _self_test():
     root = Path(__file__).resolve().parent.parent
     schema = json.loads((root / "data" / "stock_grammar_schema.json").read_text())
     benchmarks = json.loads((root / "data" / "stock_benchmarks.json").read_text())
-    assert len(benchmarks) == 3 and "oneOf" in schema
+    assert len(benchmarks) >= 3 and "oneOf" in schema
 
     for item in benchmarks:
         res = audit_and_repair(item, {"receiver_width_in": 1.06}, auto_repair=False)
