@@ -1,0 +1,146 @@
+[
+  {
+    "id": "vintage_m95m_military",
+    "label": "Steyr M95M Military Full-Length Stock",
+    "category": "vintage",
+    "engine": "organic_brep",
+    "style_id": "milsurp_full_stock",
+    "construction": "one_piece",
+    "material": "walnut",
+    "sight_plane": "iron_sights",
+    "grip_style": "semi_pistol",
+    "buttplate_style": "cupped_steel",
+    "ergonomics": {
+      "lop_in": 13.1,
+      "drop_at_comb_in": 1.65,
+      "drop_at_heel_in": 2.45,
+      "pitch_deg": 3.0,
+      "cast_off_in": 0.0,
+      "trigger_reach_in": 2.95,
+      "buttplate_width_in": 1.62
+    },
+    "action_offsets": {
+      "sidewall_margin_in": 0.30,
+      "forend_wall_in": 0.28,
+      "barrel_clearance_in": 0.015,
+      "comb_bolt_clearance_in": 0.25,
+      "receiver_flat_blend_len_in": 1.4
+    },
+    "vintage_hardware": {
+      "upper_handguard": true,
+      "handguard_seam_gap_in": 0.03,
+      "barrel_band_stations_x_in": [8.5, 16.2],
+      "stepped_barrel_channel": true,
+      "finger_grooves": true,
+      "cleaning_rod_channel": true,
+      "crossbolts_x_in": [-0.35],
+      "nosecap_style": "military_bayonet"
+    },
+    "stations": [
+      { "name": "buttplate", "x_in": -17.35, "top_y_in": -2.45, "bottom_y_in": -7.35, "width_in": 1.62, "z_offset_in": 0.0, "flat_cheek_height_in": 0.0 },
+      { "name": "comb_nose", "x_in": -9.20, "top_y_in": -1.65, "bottom_y_in": -4.60, "width_in": 1.50, "z_offset_in": 0.0, "flat_cheek_height_in": 0.0 },
+      { "name": "wrist", "x_in": -6.80, "top_y_in": -1.45, "bottom_y_in": -3.10, "width_in": 1.38, "z_offset_in": 0.0, "flat_cheek_height_in": 0.0 },
+      { "name": "receiver_rear", "x_in": -5.80, "top_y_in": -0.35, "bottom_y_in": -2.35, "width_in": 1.66, "z_offset_in": 0.0, "flat_cheek_height_in": 1.05 },
+      { "name": "breech", "x_in": 0.0, "top_y_in": 0.05, "bottom_y_in": -2.05, "width_in": 1.85, "z_offset_in": 0.0, "flat_cheek_height_in": 0.90 },
+      { "name": "forend_mid", "x_in": 8.50, "top_y_in": 0.0, "bottom_y_in": -1.55, "width_in": 1.52, "z_offset_in": 0.0, "flat_cheek_height_in": 0.0 },
+      { "name": "forend_tip", "x_in": 17.50, "top_y_in": -0.05, "bottom_y_in": -1.25, "width_in": 1.28, "z_offset_in": 0.0, "flat_cheek_height_in": 0.0 }
+    ]
+  },
+  {
+    "id": "traditional_monte_carlo_sporter",
+    "label": "Classic Scoped Monte Carlo Sporter",
+    "category": "traditional",
+    "engine": "organic_brep",
+    "style_id": "monte_carlo_sporter",
+    "material": "walnut",
+    "ergonomics": {
+      "lop_in": 13.75,
+      "drop_at_comb_in": 0.55,
+      "drop_at_heel_in": 0.95,
+      "pitch_deg": 4.0,
+      "cast_off_in": 0.18,
+      "trigger_reach_in": 3.00,
+      "buttplate_width_in": 1.75
+    },
+    "action_offsets": {
+      "sidewall_margin_in": 0.32,
+      "forend_wall_in": 0.30,
+      "barrel_clearance_in": 0.05,
+      "comb_bolt_clearance_in": 0.18,
+      "receiver_flat_blend_len_in": 1.8
+    },
+    "sculpt_ops": {
+      "cheekpiece_style": "monte_carlo",
+      "cheekpiece_projection_in": 0.32,
+      "shadowline_undercut_in": 0.08,
+      "palm_swell_in": 0.16,
+      "grip_rake_deg": 56.0,
+      "wrist_width_in": 1.48,
+      "wrist_height_in": 1.72,
+      "forend_tip_style": "schnabel",
+      "recoil_pad_thickness_in": 0.85
+    },
+    "core_hardware": {
+      "enabled": false,
+      "aluminum_v_block": false,
+      "arca_insert": false
+    },
+    "stations": [
+      { "name": "buttplate", "x_in": -18.00, "top_y_in": -0.95, "bottom_y_in": -6.10, "width_in": 1.75, "z_offset_in": 0.18, "flat_cheek_height_in": 0.0 },
+      { "name": "monte_carlo_rear", "x_in": -14.20, "top_y_in": -0.55, "bottom_y_in": -4.85, "width_in": 1.72, "z_offset_in": 0.12, "flat_cheek_height_in": 0.0 },
+      { "name": "comb_nose", "x_in": -8.90, "top_y_in": -0.55, "bottom_y_in": -4.25, "width_in": 1.56, "z_offset_in": 0.06, "flat_cheek_height_in": 0.0 },
+      { "name": "wrist", "x_in": -6.90, "top_y_in": -1.30, "bottom_y_in": -3.02, "width_in": 1.48, "z_offset_in": 0.02, "flat_cheek_height_in": 0.0 },
+      { "name": "receiver_mid", "x_in": -3.20, "top_y_in": -0.15, "bottom_y_in": -2.35, "width_in": 1.99, "z_offset_in": 0.0, "flat_cheek_height_in": 1.15 },
+      { "name": "breech", "x_in": 0.0, "top_y_in": 0.0, "bottom_y_in": -2.10, "width_in": 1.90, "z_offset_in": 0.0, "flat_cheek_height_in": 0.85 },
+      { "name": "forend_tip", "x_in": 10.50, "top_y_in": -0.12, "bottom_y_in": -1.35, "width_in": 1.38, "z_offset_in": 0.0, "flat_cheek_height_in": 0.0 }
+    ]
+  },
+  {
+    "id": "modern_prs_chassis",
+    "label": "Modular Aluminum PRS Chassis",
+    "category": "modern",
+    "engine": "prismatic_modular",
+    "style_id": "prs_competition_chassis",
+    "material": "6061_t6_aluminum",
+    "ergonomics": {
+      "lop_in": 13.6,
+      "drop_at_comb_in": 0.10,
+      "drop_at_heel_in": 0.25,
+      "pitch_deg": 0.0,
+      "cast_off_in": 0.0,
+      "trigger_reach_in": 2.90,
+      "buttplate_width_in": 1.95
+    },
+    "action_offsets": {
+      "sidewall_margin_in": 0.18,
+      "forend_wall_in": 0.15,
+      "barrel_clearance_in": 0.08,
+      "comb_bolt_clearance_in": 0.15,
+      "receiver_flat_blend_len_in": 0.5
+    },
+    "modules": {
+      "center_cradle": {
+        "v_block_angle_deg": 90.0,
+        "magwell_standard": "aics_short",
+        "recoil_lug_pocket_clearance_in": 0.015,
+        "endmill_corner_radius_in": 0.125
+      },
+      "forend": {
+        "length_in": 15.0,
+        "width_in": 1.85,
+        "arca_dovetail": true,
+        "mlok_slots": 6,
+        "nv_bridge": false
+      },
+      "grip_interface": {
+        "standard": "ar15_beavertail",
+        "rake_deg": 84.0
+      },
+      "buttstock": {
+        "folding_hinge": true,
+        "cheek_riser_travel_in": 1.5,
+        "bag_rider": true
+      }
+    }
+  }
+]

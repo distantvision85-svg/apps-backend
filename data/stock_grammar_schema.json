@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GunSmithStudioStockSpec",
+  "version": "1.0.0",
+  "description": "Shared Vintage / Traditional / Modern parametric stock contract for /api/ai/generate, stock-loft.js, and scripts/cad_engine.py.",
+  "oneOf": [
+    { "$ref": "#/$defs/vintageStock" },
+    { "$ref": "#/$defs/traditionalStock" },
+    { "$ref": "#/$defs/modernChassis" }
+  ],
+  "$defs": {
+    "sharedErgonomics": {
+      "type": "object",
+      "required": ["lop_in", "drop_at_comb_in", "drop_at_heel_in", "pitch_deg", "cast_off_in"],
+      "properties": {
+        "lop_in": { "type": "number", "minimum": 12.0, "maximum": 15.5 },
+        "drop_at_comb_in": { "type": "number", "minimum": -0.25, "maximum": 2.25 },
+        "drop_at_heel_in": { "type": "number", "minimum": 0.0, "maximum": 3.25 },
+        "pitch_deg": { "type": "number", "minimum": -4.0, "maximum": 10.0 },
+        "cast_off_in": { "type": "number", "minimum": -0.5, "maximum": 0.5 },
+        "trigger_reach_in": { "type": "number", "minimum": 2.5, "maximum": 3.5 },
+        "buttplate_width_in": { "type": "number", "minimum": 1.45, "maximum": 2.35 }
+      }
+    },
+    "actionOffsets": {
+      "type": "object",
+      "required": ["sidewall_margin_in", "forend_wall_in", "barrel_clearance_in"],
+      "properties": {
+        "sidewall_margin_in": { "type": "number", "minimum": 0.125, "maximum": 0.65 },
+        "forend_wall_in": { "type": "number", "minimum": 0.125, "maximum": 0.65 },
+        "barrel_clearance_in": { "type": "number", "minimum": 0.0, "maximum": 0.15 },
+        "comb_bolt_clearance_in": { "type": "number", "minimum": 0.08, "maximum": 0.75 },
+        "receiver_flat_blend_len_in": { "type": "number", "minimum": 0.5, "maximum": 4.0 }
+      }
+    },
+    "stationProfile": {
+      "type": "object",
+      "required": ["name", "x_in", "top_y_in", "bottom_y_in", "width_in"],
+      "properties": {
+        "name": { "type": "string" },
+        "x_in": { "type": "number" },
+        "top_y_in": { "type": "number" },
+        "bottom_y_in": { "type": "number" },
+        "width_in": { "type": "number", "minimum": 0.6, "maximum": 3.2 },
+        "z_offset_in": { "type": "number", "default": 0.0 },
+        "flat_cheek_height_in": { "type": "number", "minimum": 0.0, "maximum": 2.0 }
+      }
+    },
+    "vintageStock": {
+      "type": "object",
+      "required": ["category", "engine", "style_id", "construction", "material", "ergonomics", "action_offsets", "vintage_hardware", "stations"],
+      "properties": {
+        "category": { "const": "vintage" },
+        "engine": { "const": "organic_brep" },
+        "style_id": { "type": "string" },
+        "construction": { "enum": ["one_piece", "two_piece"] },
+        "material": { "enum": ["walnut", "beech", "birch", "laminate"] },
+        "sight_plane": { "enum": ["iron_sights", "tang_peep", "low_scope"], "default": "iron_sights" },
+        "grip_style": { "enum": ["straight_english", "semi_pistol", "pistol_classic"] },
+        "buttplate_style": { "enum": ["flat_steel", "cupped_steel", "crescent_steel", "trapdoor_steel", "horn"] },
+        "ergonomics": { "$ref": "#/$defs/sharedErgonomics" },
+        "action_offsets": { "$ref": "#/$defs/actionOffsets" },
+        "vintage_hardware": {
+          "type": "object",
+          "required": ["upper_handguard", "barrel_band_stations_x_in"],
+          "properties": {
+            "upper_handguard": { "type": "boolean" },
+            "handguard_seam_gap_in": { "type": "number", "minimum": 0.015, "maximum": 0.08 },
+            "barrel_band_stations_x_in": { "type": "array", "items": { "type": "number" } },
+            "stepped_barrel_channel": { "type": "boolean", "default": true },
+            "finger_grooves": { "type": "boolean", "default": false },
+            "cleaning_rod_channel": { "type": "boolean", "default": false },
+            "crossbolts_x_in": { "type": "array", "items": { "type": "number" } },
+            "nosecap_style": { "enum": ["none", "military_bayonet", "mannlicher_steel", "horn_cap"] }
+          }
+        },
+        "stations": { "type": "array", "minItems": 6, "items": { "$ref": "#/$defs/stationProfile" } }
+      }
+    },
+    "traditionalStock": {
+      "type": "object",
+      "required": ["category", "engine", "style_id", "material", "ergonomics", "action_offsets", "sculpt_ops", "stations"],
+      "properties": {
+        "category": { "const": "traditional" },
+        "engine": { "const": "organic_brep" },
+        "style_id": { "type": "string" },
+        "material": { "enum": ["walnut", "maple", "laminate", "fiberglass", "carbon_composite"] },
+        "ergonomics": { "$ref": "#/$defs/sharedErgonomics" },
+        "action_offsets": { "$ref": "#/$defs/actionOffsets" },
+        "sculpt_ops": {
+          "type": "object",
+          "required": ["cheekpiece_style", "forend_tip_style", "grip_rake_deg"],
+          "properties": {
+            "cheekpiece_style": { "enum": ["none", "monte_carlo", "bavarian_hogback", "shadowline_pancake", "adjustable_kydex"] },
+            "cheekpiece_projection_in": { "type": "number", "minimum": 0.0, "maximum": 0.65 },
+            "shadowline_undercut_in": { "type": "number", "minimum": 0.0, "maximum": 0.18 },
+            "palm_swell_in": { "type": "number", "minimum": 0.0, "maximum": 0.35 },
+            "grip_rake_deg": { "type": "number", "minimum": 35.0, "maximum": 82.0 },
+            "wrist_width_in": { "type": "number", "minimum": 1.15, "maximum": 1.85 },
+            "wrist_height_in": { "type": "number", "minimum": 1.35, "maximum": 2.25 },
+            "forend_tip_style": { "enum": ["sporter_rounded", "schnabel", "tulip", "beavertail", "ebony_cap"] },
+            "recoil_pad_thickness_in": { "type": "number", "minimum": 0.5, "maximum": 1.25 }
+          }
+        },
+        "core_hardware": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "aluminum_v_block": { "type": "boolean", "default": false },
+            "arca_insert": { "type": "boolean", "default": false }
+          }
+        },
+        "stations": { "type": "array", "minItems": 6, "items": { "$ref": "#/$defs/stationProfile" } }
+      }
+    },
+    "modernChassis": {
+      "type": "object",
+      "required": ["category", "engine", "style_id", "material", "ergonomics", "action_offsets", "modules"],
+      "properties": {
+        "category": { "const": "modern" },
+        "engine": { "const": "prismatic_modular" },
+        "style_id": { "type": "string" },
+        "material": { "enum": ["6061_t6_aluminum", "7075_t6_aluminum", "magnesium_alloy"] },
+        "ergonomics": { "$ref": "#/$defs/sharedErgonomics" },
+        "action_offsets": { "$ref": "#/$defs/actionOffsets" },
+        "modules": {
+          "type": "object",
+          "required": ["center_cradle", "forend", "grip_interface", "buttstock"],
+          "properties": {
+            "center_cradle": {
+              "type": "object",
+              "required": ["v_block_angle_deg", "magwell_standard", "endmill_corner_radius_in"],
+              "properties": {
+                "v_block_angle_deg": { "type": "number", "minimum": 60.0, "maximum": 120.0 },
+                "magwell_standard": { "enum": ["aics_short", "aics_long", "aw", "ar15", "proprietary"] },
+                "recoil_lug_pocket_clearance_in": { "type": "number", "minimum": 0.005, "maximum": 0.03 },
+                "endmill_corner_radius_in": { "type": "number", "minimum": 0.0625, "maximum": 0.25 }
+              }
+            },
+            "forend": {
+              "type": "object",
+              "required": ["length_in", "width_in", "arca_dovetail", "mlok_slots"],
+              "properties": {
+                "length_in": { "type": "number", "minimum": 8.0, "maximum": 19.0 },
+                "width_in": { "type": "number", "minimum": 1.45, "maximum": 2.35 },
+                "arca_dovetail": { "type": "boolean" },
+                "mlok_slots": { "type": "integer", "minimum": 0, "maximum": 12 },
+                "nv_bridge": { "type": "boolean", "default": false }
+              }
+            },
+            "grip_interface": {
+              "type": "object",
+              "required": ["standard", "rake_deg"],
+              "properties": {
+                "standard": { "enum": ["ar15_beavertail", "ar15_flat", "vertical_prs"] },
+                "rake_deg": { "type": "number", "minimum": 70.0, "maximum": 90.0 }
+              }
+            },
+            "buttstock": {
+              "type": "object",
+              "required": ["folding_hinge", "cheek_riser_travel_in", "bag_rider"],
+              "properties": {
+                "folding_hinge": { "type": "boolean" },
+                "cheek_riser_travel_in": { "type": "number", "minimum": 0.5, "maximum": 2.25 },
+                "bag_rider": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
