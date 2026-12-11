@@ -396,7 +396,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 api_key = os.environ.get("GEMINI_API_KEY", "").strip()
                 if not api_key:
                     return self._send_json({"ok": False, "error": "GEMINI_API_KEY not configured on Cloud Run"}, status=503)
-                model = str(body.get("model") or "gemini-2.5-flash").strip()
+                model = str(body.get("model") or "gemini-3.5-flash-lite").strip()
                 prompt = str(body.get("prompt") or "").strip()
                 contents = body.get("contents")
                 if not contents and not prompt:
@@ -438,12 +438,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 prompt = str(body.get("prompt") or "").strip()
                 if not prompt:
                     return self._send_json({"ok": False, "error": "Missing prompt"}, status=400)
-                model = str(body.get("model") or "gemini-2.5-flash").strip()
+                model = str(body.get("model") or "gemini-3.5-flash-lite").strip()
                 datums = body.get("action_datums") if isinstance(body.get("action_datums"), dict) else {}
                 cat = infer_stock_category(prompt, body.get("category"))
                 benches = select_benchmarks(cat, prompt, limit=int(body.get("max_benchmarks", 3)))
                 si, up = build_stock_design_prompt(prompt, cat, datums, benches)
-                rb = {"systemInstruction": {"parts": [{"text": si}]}, "contents": [{"parts": [{"text": up}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.25}}
+                rb = {"systemInstruction": {"parts": [{"text": si}]}, "contents": [{"parts": [{"text": up}]}], "generationConfig": {"responseMimeType": "application/json"}}
                 req = _ureq.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}", data=json.dumps(rb).encode(), headers={"Content-Type": "application/json"}, method="POST")
                 try:
                     gr = json.loads(_ureq.urlopen(req, timeout=45).read().decode())
