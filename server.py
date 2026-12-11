@@ -364,6 +364,10 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     output_dir=body.get("output_dir", str(ROOT_DIR / "data" / "meshes")),
                     formats=body.get("formats", ["step", "glb", "stl"]),
                 )
+                if body.get("inline_glb"):
+                    gp = (result.get("exported") or {}).get("glb") or (result.get("exported") or {}).get("glb_preview")
+                    if gp and Path(gp).exists():
+                        result["glb_base64"] = base64.b64encode(Path(gp).read_bytes()).decode("ascii")
                 return self._send_json(result)
 
             if path == "/api/validate/global":
