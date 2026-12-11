@@ -70,6 +70,8 @@ def _compile_with_build123d(recipe: dict, out_dir: Path, stem: str, formats: Lis
     import build123d as bd
 
     s = INCH_TO_MM
+    from stock_sculpt import apply_organic_sculpt_ops, build_modern_chassis_solid, normalize_stock_spec
+    recipe = normalize_stock_spec(recipe)
     stations = recipe.get("stations") or _default_stock_stations(recipe)
 
     # 1. Loft parametric stock solid across Y-Z cross-section planes along X
