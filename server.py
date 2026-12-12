@@ -42,6 +42,7 @@ from assembly_analyzer import analyze_assembly
 from photo_segmentation import get_segmentation_capabilities, trace_photo_contour
 from stock_audit import audit_and_repair
 from visual_critic import critique_and_refine
+from dvg_routes import handle_dvg_get, handle_dvg_post
 from stock_rag import build_stock_design_prompt, infer_stock_category, select_benchmarks
 
 
@@ -272,6 +273,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 "cad": get_cad_capabilities(),
                 "segmentation": get_segmentation_capabilities(),
             })
+        if path.startswith("/api/dvg/proxy/"):
+            return handle_dvg_get(self, path, parsed.query)
+
         if not self._check_basic_auth():
             return
 
@@ -327,6 +331,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": f"Invalid JSON payload: {exc}"}, status=400)
 
         try:
+            if path.startswith("/api/dvg/gemini/"):
+                return handle_dvg_post(self, path, body)
+
             if path == "/api/assembly/analyze":
                 return self._send_json(analyze_assembly(body.get("model", {}), body.get("params"), body.get("steelOffset")))
 
@@ -406,7 +413,10 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 contents = body.get("contents")
                 if not contents and not prompt:
                     return self._send_json({"ok": False, "error": "Missing prompt or contents"}, status=400)
-                req_body = {"contents": contents if contents else [{"parts": [{"text": prompt}]}]}
+                parts = [{"text": prompt}] if prompt else []
+                if body.get("imageBase64"):
+                    parts.insert(0, {"inline_data": {"mime_type": str(body.get("mimeType") or "image/jpeg"), "data": str(body["imageBase64"])}})
+                req_body = {"contents": contents if contents else [{"parts": parts}]}
                 if body.get("systemInstruction"):
                     si = body["systemInstruction"]
                     req_body["systemInstruction"] = si if isinstance(si, dict) else {"parts": [{"text": str(si)}]}
