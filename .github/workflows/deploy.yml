@@ -31,6 +31,9 @@ jobs:
           project_id: gun-smith-studio
 
       - name: Deploy apps-backend to Cloud Run
+        env:
+          AI_MEMORY_URL: ${{ secrets.AI_MEMORY_URL }}
+          AI_MEMORY_TOKEN: ${{ secrets.AI_MEMORY_TOKEN }}
         run: |
           gcloud run deploy apps-backend \
             --source . \
@@ -41,5 +44,5 @@ jobs:
             --timeout 300 \
             --min-instances 0 \
             --max-instances 2 \
-            --update-env-vars "GSS_AUTH_USER=distantvision85@gmail.com" \
+            --update-env-vars "GSS_AUTH_USER=distantvision85@gmail.com,AI_MEMORY_URL=${AI_MEMORY_URL},AI_MEMORY_TOKEN=${AI_MEMORY_TOKEN}" \
             --set-secrets="GSS_AUTH_PASS=gss-auth-pass:latest,GSS_API_TOKEN=gss-api-token:latest,GEMINI_API_KEY=gemini-api-key:latest"
