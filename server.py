@@ -43,6 +43,7 @@ from photo_segmentation import get_segmentation_capabilities, trace_photo_contou
 from stock_audit import audit_and_repair
 from visual_critic import critique_and_refine
 from dvg_routes import handle_dvg_get, handle_dvg_post
+from memory_bridge import build_memory_system_prefix, handle_memory_get, handle_memory_post
 from stock_rag import build_stock_design_prompt, infer_stock_category, select_benchmarks
 
 
@@ -279,6 +280,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if not self._check_basic_auth():
             return
 
+        if path.startswith("/api/memory/"):
+            return handle_memory_get(self, path, parsed.query)
+
         if path.startswith("/api/jobs/") and path.endswith("/stream"):
             job_id = path.split("/")[3]
             return self._stream_job_sse(job_id)
@@ -331,6 +335,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": f"Invalid JSON payload: {exc}"}, status=400)
 
         try:
+            if path.startswith("/api/memory/"):
+                return handle_memory_post(self, path, body)
+
             if path.startswith("/api/dvg/gemini/"):
                 return handle_dvg_post(self, path, body)
 
@@ -417,9 +424,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 if body.get("imageBase64"):
                     parts.insert(0, {"inline_data": {"mime_type": str(body.get("mimeType") or "image/jpeg"), "data": str(body["imageBase64"])}})
                 req_body = {"contents": contents if contents else [{"parts": parts}]}
-                if body.get("systemInstruction"):
-                    si = body["systemInstruction"]
-                    req_body["systemInstruction"] = si if isinstance(si, dict) else {"parts": [{"text": str(si)}]}
+                mem_prefix = build_memory_system_prefix(str(body.get("appId") or body.get("app") or ""), prompt) if body.get("useMemory") else ""
+                if mem_prefix or body.get("systemInstruction"):
+                    si = body.get("systemInstruction")
+                    if isinstance(si, dict):
+                        req_body["systemInstruction"] = si
+                    else:
+                        req_body["systemInstruction"] = {"parts": [{"text": f"{mem_prefix}{str(si or '')}".strip()}]}
                 if isinstance(body.get("generationConfig"), dict):
                     req_body["generationConfig"] = body["generationConfig"]
                 g_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
