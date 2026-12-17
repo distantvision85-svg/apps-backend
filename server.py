@@ -28,12 +28,21 @@ import uuid
 from concurrent.futures import ProcessPoolExecutor
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT_DIR = Path(__file__).resolve().parent
 SCRIPTS_DIR = ROOT_DIR / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+
+from vision_analytics import (
+    detect_objects_hybrid,
+    extract_calibrated_contour,
+    generate_calibration_mat_png,
+    get_vision_capabilities,
+    measure_frames_optical_flow,
+    reconstruct_visual_hull,
+)
 
 import cad_engine
 from cad_engine import compile_recipe, get_cad_capabilities
@@ -268,6 +277,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path == "/api/health":
             return self._send_json({
                 "status": "ok",
+                "vision": get_vision_capabilities(),
                 "service": "apps-backend",
                 "version": "70.0",
                 "workers": JOB_MANAGER.max_workers if JOB_MANAGER else 0,
@@ -277,6 +287,20 @@ class StudioHandler(SimpleHTTPRequestHandler):
         if path.startswith("/api/dvg/proxy/"):
             return handle_dvg_get(self, path, parsed.query)
 
+        if path == "/api/vision/calibration-mat":
+            qs = parse_qs(parsed.query)
+            w_mm = float(qs.get("width_mm", ["200"])[0])
+            h_mm = float(qs.get("height_mm", ["140"])[0])
+            m_mm = float(qs.get("marker_mm", ["24"])[0])
+            dpi = int(qs.get("dpi", ["150"])[0])
+            png = generate_calibration_mat_png(w_mm, h_mm, m_mm, dpi)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Disposition", f'inline; filename="aruco-mat-{int(w_mm)}x{int(h_mm)}mm.png"')
+            self.send_header("Content-Length", str(len(png)))
+            self.end_headers()
+            self.wfile.write(png)
+            return
         if not self._check_basic_auth():
             return
 
@@ -570,6 +594,22 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     return self._send_json({"error": "Missing job type"}, status=400)
                 job = JOB_MANAGER.submit(job_type, body.get("payload", {}))
                 return self._send_json(job, status=202)
+
+            if path == "/api/vision/detect":
+                res = detect_objects_hybrid(body)
+                return self._send_json(res, status=200 if res.get("ok") else 422)
+
+            if path == "/api/vision/contour":
+                res = extract_calibrated_contour(body)
+                return self._send_json(res, status=200 if res.get("ok") else 422)
+
+            if path == "/api/vision/measure-frames":
+                res = measure_frames_optical_flow(body)
+                return self._send_json(res, status=200 if res.get("ok") else 422)
+
+            if path == "/api/vision/visual-hull":
+                res = reconstruct_visual_hull(body)
+                return self._send_json(res, status=200 if res.get("ok") else 422)
 
             return self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
         except Exception as exc:
