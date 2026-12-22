@@ -54,6 +54,7 @@ from visual_critic import critique_and_refine
 from dvg_routes import handle_dvg_get, handle_dvg_post
 from memory_bridge import build_memory_system_prefix, handle_memory_get, handle_memory_post
 from stock_rag import build_stock_design_prompt, infer_stock_category, select_benchmarks
+from retrieval_engine import embed_texts, get_retrieval_capabilities, hybrid_search
 
 
 def _execute_job_worker(job_type: str, payload: dict) -> dict:
@@ -279,10 +280,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 "status": "ok",
                 "vision": get_vision_capabilities(),
                 "service": "apps-backend",
-                "version": "70.0",
+                "version": "71.0",
                 "workers": JOB_MANAGER.max_workers if JOB_MANAGER else 0,
                 "cad": get_cad_capabilities(),
                 "segmentation": get_segmentation_capabilities(),
+                "retrieval": get_retrieval_capabilities(),
             })
         if path.startswith("/api/dvg/proxy/"):
             return handle_dvg_get(self, path, parsed.query)
@@ -587,6 +589,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     "path": f"data/models/{mid}.json",
                     "commit": put_res.get("commit", {}).get("sha"),
                 })
+
+            if path == "/api/retrieval/embed":
+                res = embed_texts(body)
+                return self._send_json(res, status=200 if res.get("ok") else 422)
+
+            if path == "/api/retrieval/search":
+                res = hybrid_search(body)
+                return self._send_json(res, status=200 if res.get("ok") else 422)
 
             if path == "/api/jobs/submit":
                 job_type = body.get("type")
