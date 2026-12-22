@@ -1,7 +1,12 @@
-# Gun-Smith Studio v111 — Fast Cloud Run Dockerfile (~15-25s builds)
+# Gun-Smith Studio v111 — Fast Cloud Run Dockerfile (~15-25s cached builds)
 FROM us-west1-docker.pkg.dev/gun-smith-studio/gss-repo/gss-base:latest
 
 WORKDIR /app
+
+ENV FASTEMBED_CACHE_PATH=/app/.fastembed_cache
+RUN pip install --no-cache-dir "fastembed>=0.3.6" && \
+    python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5', cache_dir='/app/.fastembed_cache')"
+
 COPY . .
 
 EXPOSE 8080
