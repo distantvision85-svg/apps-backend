@@ -213,7 +213,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         else:
             self.send_header("Access-Control-Allow-Origin", "https://distantvision85-svg.github.io")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Chat-Token")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
         if self.path.split("?")[0].endswith((".js", ".html", "/")):
@@ -281,7 +281,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 "status": "ok",
                 "vision": get_vision_capabilities(),
                 "service": "apps-backend",
-                "version": "71.2",
+                "version": "71.3",
                 "workers": JOB_MANAGER.max_workers if JOB_MANAGER else 0,
                 "cad": get_cad_capabilities(),
                 "segmentation": get_segmentation_capabilities(),

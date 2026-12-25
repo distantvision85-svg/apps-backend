@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """
-Retro-Amp Online Chat Room & Direct Messenger Backend Module.
+Retro-Amp Online Chat Room & Direct Messenger Backend Module (v2.0 — Hardened).
 Mounted under /api/retro-amp/chat/* in apps-backend (Cloud Run).
 
-Features:
-- Public lounge rooms (#lounge, #synthwave, #rock, #chill, #vinyl)
-- 6-character private room codes (#XXXXXX)
-- 1-on-1 Direct Messages (dm:<min_client_id>:<max_client_id>)
-- Live online user presence + "Now Playing" status
-- Optional shared track title & stream URL attachments
-- SQLite WAL storage + per-client sliding-window rate limiting
+Security Features (v2.0):
+- Secret per-device session tokens (256-bit random token, SHA-256 hashed at rest,
+  verified in constant time via X-Chat-Token header) — prevents handle spoofing & DM snooping.
+- Public key directory (EC P-256 X.509 public keys per client_id) for client-side ECDH E2EE DMs.
+- Transparent relay for AES-256-GCM E2EE ciphertext payloads (e2ee:dm1:* and e2ee:rm1:*).
+- Per-client sliding-window rate limiting + bounded SQLite WAL storage.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -26,7 +27,8 @@ from urllib.parse import parse_qs
 
 DB_PATH = os.environ.get("RETRO_AMP_CHAT_DB", "/tmp/retro_amp_chat.db")
 PRESENCE_TTL_SEC = 90.0
-MAX_TEXT_LEN = 500
+MAX_TEXT_LEN = 1200  # Accommodates AES-256-GCM Base64 ciphertext for 500-char plaintext
+MAX_PUBKEY_LEN = 512
 MAX_TRACK_TITLE_LEN = 140
 MAX_TRACK_URL_LEN = 1024
 MAX_MSGS_PER_ROOM = 1500
@@ -46,11 +48,16 @@ _CLIENT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,48}$")
 _PRIVATE_ROOM_RE = re.compile(r"^#[A-Z0-9]{4,12}$")
 _DM_ROOM_RE = re.compile(r"^dm:([a-zA-Z0-9_-]{8,48}):([a-zA-Z0-9_-]{8,48})$")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_B64_RE = re.compile(r"^[A-Za-z0-9+/=_-]{0,512}$")
 
 _LOCK = threading.Lock()
 _DB_CONN: Optional[sqlite3.Connection] = None
 _PRESENCE: Dict[str, Dict[str, Any]] = {}
 _RATE_LOG: Dict[str, Deque[float]] = {}
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _get_db() -> sqlite3.Connection:
@@ -82,10 +89,18 @@ def _get_db() -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS chat_users (
             client_id TEXT PRIMARY KEY,
             handle TEXT NOT NULL,
+            token_hash TEXT NOT NULL DEFAULT '',
+            public_key TEXT NOT NULL DEFAULT '',
             updated_at INTEGER NOT NULL
         );
         """
     )
+    # Safe schema migration for warm containers upgrading from v1.0
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_users)").fetchall()}
+    if "token_hash" not in cols:
+        conn.execute("ALTER TABLE chat_users ADD COLUMN token_hash TEXT NOT NULL DEFAULT ''")
+    if "public_key" not in cols:
+        conn.execute("ALTER TABLE chat_users ADD COLUMN public_key TEXT NOT NULL DEFAULT ''")
     conn.commit()
     _DB_CONN = conn
     return conn
@@ -106,6 +121,41 @@ def _clean_handle(val: Any, fallback_id: str) -> str:
     if len(h) < 2:
         return f"Listener-{fallback_id[:4].upper()}"
     return h
+
+
+def _clean_pubkey(val: Any) -> str:
+    s = str(val or "").strip()
+    if not s or len(s) > MAX_PUBKEY_LEN:
+        return ""
+    return s if _B64_RE.match(s) else ""
+
+
+def _extract_token(handler: Any) -> str:
+    headers = getattr(handler, "headers", None)
+    if headers is None:
+        return ""
+    tok = headers.get("X-Chat-Token") or headers.get("x-chat-token") or ""
+    return str(tok).strip()
+
+
+def _verify_session_locked(client_id: str, token: str) -> Tuple[bool, int, str]:
+    """
+    Returns (ok, http_status, error_message).
+    - 401 'session_expired' when client_id is unknown (e.g. after container cold start)
+      so Retro-Amp auto-registers seamlessly.
+    - 403 'Invalid session token' when token does not match stored hash (impersonation attempt).
+    """
+    conn = _get_db()
+    row = conn.execute(
+        "SELECT token_hash FROM chat_users WHERE client_id = ?", (client_id,)
+    ).fetchone()
+    if row is None or not row["token_hash"]:
+        return (False, 401, "session_expired")
+    if not token:
+        return (False, 401, "Missing X-Chat-Token header")
+    if not hmac.compare_digest(row["token_hash"], _hash_token(token)):
+        return (False, 403, "Invalid session token")
+    return (True, 200, "")
 
 
 def _normalize_room(raw_room: Any, client_id: Optional[str] = None) -> Optional[str]:
@@ -138,9 +188,7 @@ def _normalize_room(raw_room: Any, client_id: Optional[str] = None) -> Optional[
 
 def _validate_track_url(val: Any) -> str:
     u = str(val or "").strip()
-    if not u:
-        return ""
-    if len(u) > MAX_TRACK_URL_LEN:
+    if not u or len(u) > MAX_TRACK_URL_LEN:
         return ""
     low = u.lower()
     if not (low.startswith("http://") or low.startswith("https://")):
@@ -160,27 +208,40 @@ def _touch_presence_locked(
     handle: Optional[str] = None,
     room: Optional[str] = None,
     now_playing: Optional[str] = None,
+    public_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = time.time()
     _prune_presence_locked(now)
     existing = _PRESENCE.get(client_id, {})
-    resolved_handle = _clean_handle(handle, client_id) if handle else existing.get("handle") or _clean_handle("", client_id)
+    conn = _get_db()
+    row = conn.execute(
+        "SELECT handle, public_key FROM chat_users WHERE client_id = ?", (client_id,)
+    ).fetchone()
+    db_handle = row["handle"] if row else ""
+    db_pub = row["public_key"] if row else ""
+
+    resolved_handle = (
+        _clean_handle(handle, client_id)
+        if handle
+        else (existing.get("handle") or db_handle or _clean_handle("", client_id))
+    )
+    resolved_pub = _clean_pubkey(public_key) if public_key else (existing.get("public_key") or db_pub)
     resolved_room = room or existing.get("room") or "#lounge"
     resolved_np = _clean_text(now_playing, MAX_TRACK_TITLE_LEN) if now_playing is not None else existing.get("now_playing", "")
+
     entry = {
         "client_id": client_id,
         "handle": resolved_handle,
         "room": resolved_room,
         "now_playing": resolved_np,
+        "public_key": resolved_pub,
         "last_seen": now,
     }
     _PRESENCE[client_id] = entry
     try:
-        conn = _get_db()
         conn.execute(
-            "INSERT INTO chat_users(client_id, handle, updated_at) VALUES(?, ?, ?) "
-            "ON CONFLICT(client_id) DO UPDATE SET handle=excluded.handle, updated_at=excluded.updated_at",
-            (client_id, resolved_handle, int(now * 1000)),
+            "UPDATE chat_users SET handle = ?, public_key = COALESCE(NULLIF(?, ''), public_key), updated_at = ? WHERE client_id = ?",
+            (resolved_handle, resolved_pub, int(now * 1000), client_id),
         )
         conn.commit()
     except Exception:
@@ -201,6 +262,7 @@ def _list_online_locked(room_filter: Optional[str] = None) -> List[Dict[str, Any
                 "handle": info["handle"],
                 "room": info["room"],
                 "now_playing": info.get("now_playing", ""),
+                "public_key": info.get("public_key", ""),
                 "last_seen_ms": int(info["last_seen"] * 1000),
             }
         )
@@ -226,32 +288,32 @@ def _room_list_locked() -> List[Dict[str, Any]]:
     for info in _PRESENCE.values():
         rm = info.get("room", "#lounge")
         counts[rm] = counts.get(rm, 0) + 1
-    out = []
-    for r in PUBLIC_ROOMS:
-        out.append(
-            {
-                "code": r["code"],
-                "name": r["name"],
-                "topic": r["topic"],
-                "online_count": counts.get(r["code"], 0),
-                "is_private": False,
-            }
-        )
-    return out
+    return [
+        {
+            "code": r["code"],
+            "name": r["name"],
+            "topic": r["topic"],
+            "online_count": counts.get(r["code"], 0),
+            "is_private": False,
+        }
+        for r in PUBLIC_ROOMS
+    ]
 
 
 def get_retro_amp_chat_capabilities() -> Dict[str, Any]:
     with _LOCK:
-        now = time.time()
-        _prune_presence_locked(now)
+        _prune_presence_locked(time.time())
         online_count = len(_PRESENCE)
     return {
         "enabled": True,
-        "version": "1.0",
+        "version": "2.0",
+        "auth": "session_token",
+        "e2ee_ready": True,
         "public_rooms": len(PUBLIC_ROOMS),
         "online_users": online_count,
         "endpoints": [
             "GET /api/retro-amp/chat/health",
+            "POST /api/retro-amp/chat/register",
             "GET /api/retro-amp/chat/rooms",
             "POST /api/retro-amp/chat/rooms/create",
             "POST /api/retro-amp/chat/presence",
@@ -290,6 +352,9 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
 
     if path == "/api/retro-amp/chat/messages":
         client_id = _validate_client_id(qs.get("client_id", [""])[0])
+        if not client_id:
+            return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
+        token = _extract_token(handler)
         room = _normalize_room(qs.get("room", ["#lounge"])[0], client_id=client_id)
         if not room:
             return handler._send_json({"ok": False, "error": "Invalid room or unauthorized DM access"}, status=400)
@@ -303,10 +368,18 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
             limit = 60
 
         with _LOCK:
-            if client_id:
-                handle_q = qs.get("handle", [""])[0] or None
-                np_q = qs.get("now_playing", [None])[0]
-                _touch_presence_locked(client_id, handle=handle_q, room=room if not room.startswith("dm:") else None, now_playing=np_q)
+            ok, status_code, err_msg = _verify_session_locked(client_id, token)
+            if not ok:
+                return handler._send_json({"ok": False, "error": err_msg}, status=status_code)
+
+            handle_q = qs.get("handle", [""])[0] or None
+            np_q = qs.get("now_playing", [None])[0]
+            _touch_presence_locked(
+                client_id,
+                handle=handle_q,
+                room=room if not room.startswith("dm:") else None,
+                now_playing=np_q,
+            )
             conn = _get_db()
             if since_id > 0:
                 rows = conn.execute(
@@ -327,6 +400,17 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
             online_room = _list_online_locked(room if not room.startswith("dm:") else None)
             online_all = _list_online_locked(None)
 
+            peer_public_key = ""
+            if room.startswith("dm:"):
+                parts = room.split(":")
+                if len(parts) == 3:
+                    peer_id = parts[2] if parts[1] == client_id else parts[1]
+                    prow = conn.execute(
+                        "SELECT public_key FROM chat_users WHERE client_id = ?", (peer_id,)
+                    ).fetchone()
+                    if prow:
+                        peer_public_key = prow["public_key"] or ""
+
         return handler._send_json(
             {
                 "ok": True,
@@ -335,6 +419,7 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
                 "latest_id": latest_id,
                 "online_in_room": online_room,
                 "online_users": online_all,
+                "peer_public_key": peer_public_key,
             }
         )
 
@@ -342,7 +427,12 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
         client_id = _validate_client_id(qs.get("client_id", [""])[0])
         if not client_id:
             return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
+        token = _extract_token(handler)
         with _LOCK:
+            ok, status_code, err_msg = _verify_session_locked(client_id, token)
+            if not ok:
+                return handler._send_json({"ok": False, "error": err_msg}, status=status_code)
+
             conn = _get_db()
             pattern_a = f"dm:{client_id}:%"
             pattern_b = f"dm:%:{client_id}"
@@ -362,8 +452,9 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
                 (pattern_a, pattern_b),
             ).fetchall()
 
-            user_rows = conn.execute("SELECT client_id, handle FROM chat_users").fetchall()
+            user_rows = conn.execute("SELECT client_id, handle, public_key FROM chat_users").fetchall()
             known_handles = {r["client_id"]: r["handle"] for r in user_rows}
+            known_pubkeys = {r["client_id"]: (r["public_key"] or "") for r in user_rows}
             _prune_presence_locked(time.time())
             threads = []
             for r in rows:
@@ -382,6 +473,7 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
                         "room": r["room"],
                         "peer_id": peer_id,
                         "peer_handle": peer_handle,
+                        "peer_public_key": known_pubkeys.get(peer_id, ""),
                         "peer_online": peer_online,
                         "last_text": r["text"],
                         "last_sender_handle": r["sender_handle"],
@@ -395,19 +487,79 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
 
 
 def handle_retro_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) -> None:
+    if path == "/api/retro-amp/chat/register":
+        client_id = _validate_client_id(body.get("client_id"))
+        if not client_id:
+            return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
+        handle = _clean_handle(body.get("handle"), client_id)
+        pub_key = _clean_pubkey(body.get("public_key"))
+        existing_token = _extract_token(handler)
+        now_ms = int(time.time() * 1000)
+
+        with _LOCK:
+            conn = _get_db()
+            row = conn.execute(
+                "SELECT token_hash FROM chat_users WHERE client_id = ?", (client_id,)
+            ).fetchone()
+            if row is not None and row["token_hash"]:
+                # Already registered: require matching token so nobody can hijack an existing client_id
+                if not existing_token or not hmac.compare_digest(row["token_hash"], _hash_token(existing_token)):
+                    return handler._send_json(
+                        {"ok": False, "error": "client_id already registered"}, status=403
+                    )
+                conn.execute(
+                    "UPDATE chat_users SET handle = ?, public_key = COALESCE(NULLIF(?, ''), public_key), updated_at = ? WHERE client_id = ?",
+                    (handle, pub_key, now_ms, client_id),
+                )
+                conn.commit()
+                _touch_presence_locked(client_id, handle=handle, public_key=pub_key)
+                return handler._send_json(
+                    {
+                        "ok": True,
+                        "client_id": client_id,
+                        "handle": handle,
+                        "session_token": existing_token,
+                        "registered": False,
+                    }
+                )
+
+            new_token = secrets.token_urlsafe(32)
+            token_hash = _hash_token(new_token)
+            conn.execute(
+                "INSERT INTO chat_users(client_id, handle, token_hash, public_key, updated_at) VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(client_id) DO UPDATE SET handle=excluded.handle, token_hash=excluded.token_hash, "
+                "public_key=excluded.public_key, updated_at=excluded.updated_at",
+                (client_id, handle, token_hash, pub_key, now_ms),
+            )
+            conn.commit()
+            _touch_presence_locked(client_id, handle=handle, public_key=pub_key)
+        return handler._send_json(
+            {
+                "ok": True,
+                "client_id": client_id,
+                "handle": handle,
+                "session_token": new_token,
+                "registered": True,
+            },
+            status=201,
+        )
+
     if path == "/api/retro-amp/chat/presence":
         client_id = _validate_client_id(body.get("client_id"))
         if not client_id:
             return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
+        token = _extract_token(handler)
         room = _normalize_room(body.get("room", "#lounge"), client_id=client_id) or "#lounge"
-        handle = body.get("handle")
-        now_playing = body.get("now_playing")
         with _LOCK:
+            ok, status_code, err_msg = _verify_session_locked(client_id, token)
+            if not ok:
+                return handler._send_json({"ok": False, "error": err_msg}, status=status_code)
             entry = _touch_presence_locked(
                 client_id,
-                handle=handle,
+                handle=body.get("handle"),
                 room=room if not room.startswith("dm:") else "#lounge",
-                now_playing=now_playing,
+                now_playing=body.get("now_playing"),
+                public_key=body.get("public_key"),
             )
             rooms = _room_list_locked()
             online_all = _list_online_locked(None)
@@ -423,19 +575,24 @@ def handle_retro_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) ->
         )
 
     if path == "/api/retro-amp/chat/rooms/create":
-        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        code = "#" + "".join(secrets.choice(alphabet) for _ in range(6))
         client_id = _validate_client_id(body.get("client_id"))
-        handle = body.get("handle")
+        if not client_id:
+            return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
+        token = _extract_token(handler)
         with _LOCK:
-            if client_id:
-                _touch_presence_locked(client_id, handle=handle, room=code)
+            ok, status_code, err_msg = _verify_session_locked(client_id, token)
+            if not ok:
+                return handler._send_json({"ok": False, "error": err_msg}, status=status_code)
+            alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            code = "#" + "".join(secrets.choice(alphabet) for _ in range(6))
+            _touch_presence_locked(client_id, handle=body.get("handle"), room=code)
         return handler._send_json({"ok": True, "room": code, "is_private": True})
 
     if path == "/api/retro-amp/chat/messages":
         client_id = _validate_client_id(body.get("client_id"))
         if not client_id:
             return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
+        token = _extract_token(handler)
         room = _normalize_room(body.get("room", "#lounge"), client_id=client_id)
         if not room:
             return handler._send_json({"ok": False, "error": "Invalid room or unauthorized DM target"}, status=400)
@@ -447,6 +604,9 @@ def handle_retro_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) ->
             return handler._send_json({"ok": False, "error": "Message text or shared track required"}, status=400)
 
         with _LOCK:
+            ok, status_code, err_msg = _verify_session_locked(client_id, token)
+            if not ok:
+                return handler._send_json({"ok": False, "error": err_msg}, status=status_code)
             if not _check_rate_limit_locked(client_id):
                 return handler._send_json({"ok": False, "error": "Rate limit exceeded — slow down a moment"}, status=429)
             entry = _touch_presence_locked(
@@ -463,7 +623,6 @@ def handle_retro_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) ->
                 (room, client_id, entry["handle"], text, track_title, track_url, now_ms),
             )
             msg_id = int(cur.lastrowid)
-            # Keep room table bounded
             conn.execute(
                 "DELETE FROM chat_messages WHERE room = ? AND id NOT IN ("
                 "SELECT id FROM chat_messages WHERE room = ? ORDER BY id DESC LIMIT ?)",
