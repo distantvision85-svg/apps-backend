@@ -198,6 +198,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
     ALLOWED_ORIGINS = {
         "https://distantvision85-svg.github.io",
+        "http://localhost:3000",
+        "http://localhost:5173",
         "http://localhost:8000",
         "http://127.0.0.1:8000",
     }
@@ -206,7 +208,8 @@ class StudioHandler(SimpleHTTPRequestHandler):
         origin = (self.headers.get("Origin") or "").strip()
         extra_origins = [o.strip() for o in (os.environ.get("APPS_ALLOWED_ORIGINS", "") + "," + os.environ.get("GSS_ALLOWED_ORIGINS", "")).split(",") if o.strip()]
         allowed = {*self.ALLOWED_ORIGINS, "https://distantvision85-svg.github.io", *extra_origins}
-        if origin in allowed or origin.startswith(("http://localhost:", "http://127.0.0.1:")):
+        is_prod = bool(os.environ.get("K_SERVICE"))
+        if origin in allowed or (not is_prod and origin.startswith(("http://localhost:", "http://127.0.0.1:"))):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Credentials", "true")
             self.send_header("Vary", "Origin")
@@ -240,19 +243,22 @@ class StudioHandler(SimpleHTTPRequestHandler):
         return json.loads(raw.decode("utf-8") or "{}")
 
     def _check_basic_auth(self) -> bool:
-        """Optional HTTP Basic Auth gate enabled whenever GSS_AUTH_PASS env var is set."""
-        expected_pass = os.environ.get("GSS_AUTH_PASS", "")
-        if not expected_pass:
+        """HTTP Basic / Bearer Auth gate. Fails closed on Cloud Run when GSS_AUTH_PASS is unset."""
+        expected_pass = os.environ.get("GSS_AUTH_PASS", "").strip()
+        expected_token = os.environ.get("GSS_API_TOKEN", "").strip()
+        if not expected_pass and not expected_token:
+            if os.environ.get("K_SERVICE") and os.environ.get("GSS_ALLOW_UNAUTHENTICATED", "") != "1":
+                print("ERROR: GSS_AUTH_PASS and GSS_API_TOKEN are unset in production; rejecting request.", flush=True)
+                self.send_response(503)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"Server authentication not configured")
+                return False
             return True
         expected_user = os.environ.get("GSS_AUTH_USER", "admin")
         auth = self.headers.get("Authorization", "")
-        api_token = os.environ.get("GSS_API_TOKEN", "")
-        if api_token and auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), api_token):
+        if expected_token and auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), expected_token):
             return True
-        expected_token = os.environ.get("GSS_API_TOKEN", "").strip()
-        if expected_token and auth.startswith("Bearer "):
-            if hmac.compare_digest(auth[7:].strip(), expected_token):
-                return True
         if auth.startswith("Basic "):
             try:
                 decoded = base64.b64decode(auth[6:].strip()).decode("utf-8")
@@ -686,6 +692,8 @@ def main():
     os.chdir(ROOT_DIR)
     JOB_MANAGER = JobManager(max_workers=args.workers)
     httpd = ThreadingHTTPServer((args.host, args.port), StudioHandler)
+    if not os.environ.get("GSS_AUTH_PASS", "").strip():
+        print("WARNING: GSS_AUTH_PASS is unset; production Cloud Run requests will fail closed unless configured.", flush=True)
     print(f"Gun-Smith Studio v70 Server running on http://{args.host}:{args.port} ({args.workers} workers)")
     print("Capabilities:", json.dumps({"cad": get_cad_capabilities(), "segmentation": get_segmentation_capabilities()}))
     try:
