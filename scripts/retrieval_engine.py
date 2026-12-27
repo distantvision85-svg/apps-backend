@@ -17,6 +17,7 @@ import math
 import os
 import re
 import threading
+import time
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -36,12 +37,13 @@ _STOP_WORDS = frozenset({
 })
 
 _MODEL_LOCK = threading.Lock()
+_INIT_RETRY_COOLDOWN_SEC = 300.0
 _EMBEDDER: Any = None
-_EMBEDDER_INIT_TRIED = False
+_EMBEDDER_LAST_FAIL_TS: float = 0.0
 _EMBEDDER_ERROR: Optional[str] = None
 
 _RERANKER: Any = None
-_RERANKER_INIT_TRIED = False
+_RERANKER_LAST_FAIL_TS: float = 0.0
 _RERANKER_ERROR: Optional[str] = None
 
 
@@ -53,50 +55,78 @@ def _has_fastembed() -> bool:
         return False
 
 
+def _get_cache_dir() -> str:
+    return os.environ.get("FASTEMBED_CACHE_PATH", "/tmp/fastembed_cache")
+
+
 def _get_embedder():
-    global _EMBEDDER, _EMBEDDER_INIT_TRIED, _EMBEDDER_ERROR
-    if _EMBEDDER_INIT_TRIED:
+    global _EMBEDDER, _EMBEDDER_LAST_FAIL_TS, _EMBEDDER_ERROR
+    if _EMBEDDER is not None:
         return _EMBEDDER
+    now = time.monotonic()
+    if _EMBEDDER_LAST_FAIL_TS > 0.0 and (now - _EMBEDDER_LAST_FAIL_TS) < _INIT_RETRY_COOLDOWN_SEC:
+        return None
     with _MODEL_LOCK:
-        if _EMBEDDER_INIT_TRIED:
+        if _EMBEDDER is not None:
             return _EMBEDDER
-        _EMBEDDER_INIT_TRIED = True
+        now = time.monotonic()
+        if _EMBEDDER_LAST_FAIL_TS > 0.0 and (now - _EMBEDDER_LAST_FAIL_TS) < _INIT_RETRY_COOLDOWN_SEC:
+            return None
         try:
             from fastembed import TextEmbedding
 
-            cache_dir = os.environ.get("FASTEMBED_CACHE_PATH", "/tmp/fastembed_cache")
-            _EMBEDDER = TextEmbedding(model_name=DEFAULT_EMBED_MODEL, cache_dir=cache_dir)
+            _EMBEDDER = TextEmbedding(model_name=DEFAULT_EMBED_MODEL, cache_dir=_get_cache_dir())
             _EMBEDDER_ERROR = None
+            _EMBEDDER_LAST_FAIL_TS = 0.0
         except Exception as exc:
             _EMBEDDER = None
             _EMBEDDER_ERROR = str(exc)[:200]
+            _EMBEDDER_LAST_FAIL_TS = time.monotonic()
     return _EMBEDDER
 
 
 def _get_reranker():
-    global _RERANKER, _RERANKER_INIT_TRIED, _RERANKER_ERROR
-    if _RERANKER_INIT_TRIED:
+    global _RERANKER, _RERANKER_LAST_FAIL_TS, _RERANKER_ERROR
+    if _RERANKER is not None:
         return _RERANKER
+    now = time.monotonic()
+    if _RERANKER_LAST_FAIL_TS > 0.0 and (now - _RERANKER_LAST_FAIL_TS) < _INIT_RETRY_COOLDOWN_SEC:
+        return None
     with _MODEL_LOCK:
-        if _RERANKER_INIT_TRIED:
+        if _RERANKER is not None:
             return _RERANKER
-        _RERANKER_INIT_TRIED = True
+        now = time.monotonic()
+        if _RERANKER_LAST_FAIL_TS > 0.0 and (now - _RERANKER_LAST_FAIL_TS) < _INIT_RETRY_COOLDOWN_SEC:
+            return None
         try:
             from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-            cache_dir = os.environ.get("FASTEMBED_CACHE_PATH", "/tmp/fastembed_cache")
-            _RERANKER = TextCrossEncoder(model_name=DEFAULT_RERANK_MODEL, cache_dir=cache_dir)
+            _RERANKER = TextCrossEncoder(model_name=DEFAULT_RERANK_MODEL, cache_dir=_get_cache_dir())
             _RERANKER_ERROR = None
+            _RERANKER_LAST_FAIL_TS = 0.0
         except Exception as exc:
             _RERANKER = None
             _RERANKER_ERROR = str(exc)[:200]
+            _RERANKER_LAST_FAIL_TS = time.monotonic()
     return _RERANKER
 
 
 def get_retrieval_capabilities() -> Dict[str, Any]:
     fe_installed = _has_fastembed()
+    cache_dir = _get_cache_dir()
+    cache_populated = False
+    try:
+        cache_populated = os.path.isdir(cache_dir) and any(os.scandir(cache_dir))
+    except Exception:
+        cache_populated = False
     return {
         "fastembed": fe_installed,
+        "cache_dir": cache_dir,
+        "cache_populated": cache_populated,
+        "embedder_loaded": _EMBEDDER is not None,
+        "embedder_error": _EMBEDDER_ERROR,
+        "reranker_loaded": _RERANKER is not None,
+        "reranker_error": _RERANKER_ERROR,
         "embed_model": DEFAULT_EMBED_MODEL if fe_installed else "numpy-hash-384-fallback",
         "rerank_model": DEFAULT_RERANK_MODEL if fe_installed else None,
         "bm25": True,
@@ -143,12 +173,16 @@ def _hash_embed_one(text: str, dim: int = FALLBACK_DIM) -> List[float]:
 
 
 def _encode_texts(texts: List[str]) -> Tuple[List[List[float]], str, str]:
+    global _EMBEDDER_ERROR
     clean_texts = [str(t or "")[:MAX_TEXT_CHARS] for t in texts]
     embedder = _get_embedder()
     if embedder is not None:
-        raw_vecs = list(embedder.embed(clean_texts))
-        out = [[round(float(x), 5) for x in np.asarray(v, dtype=np.float32)] for v in raw_vecs]
-        return out, "fastembed", DEFAULT_EMBED_MODEL
+        try:
+            raw_vecs = list(embedder.embed(clean_texts))
+            out = [[round(float(x), 5) for x in np.asarray(v, dtype=np.float32)] for v in raw_vecs]
+            return out, "fastembed", DEFAULT_EMBED_MODEL
+        except Exception as exc:
+            _EMBEDDER_ERROR = str(exc)[:200]
     out = [_hash_embed_one(t) for t in clean_texts]
     return out, "numpy_hash_fallback", "numpy-hash-384-fallback"
 
@@ -337,20 +371,24 @@ def hybrid_search(body: Dict[str, Any]) -> Dict[str, Any]:
 
     candidates.sort(key=lambda c: c["score"], reverse=True)
 
+    global _RERANKER_ERROR
     reranked = False
     if use_rerank and len(candidates) > 1:
         reranker = _get_reranker()
         if reranker is not None:
-            pool = candidates[: max(top_k * 3, 15)]
-            docs_for_rr = [c["_fullText"] for c in pool]
-            rr_scores = list(reranker.rerank(query, docs_for_rr))
-            for c, s in zip(pool, rr_scores):
-                c["rerankScore"] = round(float(s), 4)
-                # Sigmoid normalize cross-encoder logit into (0, 1)
-                c["score"] = round(float(1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, float(s)))))), 4)
-            pool.sort(key=lambda c: c["score"], reverse=True)
-            candidates = pool
-            reranked = True
+            try:
+                pool = candidates[: max(top_k * 3, 15)]
+                docs_for_rr = [c["_fullText"] for c in pool]
+                rr_scores = list(reranker.rerank(query, docs_for_rr))
+                for c, s in zip(pool, rr_scores):
+                    c["rerankScore"] = round(float(s), 4)
+                    # Sigmoid normalize cross-encoder logit into (0, 1)
+                    c["score"] = round(float(1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, float(s)))))), 4)
+                pool.sort(key=lambda c: c["score"], reverse=True)
+                candidates = pool
+                reranked = True
+            except Exception as exc:
+                _RERANKER_ERROR = str(exc)[:200]
 
     matches = []
     for c in candidates:
