@@ -215,6 +215,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.send_header("Vary", "Origin")
         else:
             self.send_header("Access-Control-Allow-Origin", "https://distantvision85-svg.github.io")
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Chat-Token")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
@@ -259,7 +260,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         if expected_token and auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), expected_token):
             return True
-        if auth.startswith("Basic "):
+        if expected_pass and auth.startswith("Basic "):
             try:
                 decoded = base64.b64decode(auth[6:].strip()).decode("utf-8")
                 user, _, pwd = decoded.partition(":")
@@ -287,7 +288,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 "status": "ok",
                 "vision": get_vision_capabilities(),
                 "service": "apps-backend",
-                "version": "71.3.3",
+                "version": "71.3.5",
                 "workers": JOB_MANAGER.max_workers if JOB_MANAGER else 0,
                 "cad": get_cad_capabilities(),
                 "segmentation": get_segmentation_capabilities(),
@@ -301,10 +302,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/vision/calibration-mat":
             qs = parse_qs(parsed.query)
-            w_mm = float(qs.get("width_mm", ["200"])[0])
-            h_mm = float(qs.get("height_mm", ["140"])[0])
-            m_mm = float(qs.get("marker_mm", ["24"])[0])
-            dpi = int(qs.get("dpi", ["150"])[0])
+            try:
+                w_mm = float(qs.get("width_mm", ["200"])[0])
+                h_mm = float(qs.get("height_mm", ["140"])[0])
+                m_mm = float(qs.get("marker_mm", ["24"])[0])
+                dpi = int(qs.get("dpi", ["150"])[0])
+            except (ValueError, TypeError):
+                return self._send_json({"ok": False, "error": "Invalid numeric query parameter"}, status=400)
             png = generate_calibration_mat_png(w_mm, h_mm, m_mm, dpi)
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
@@ -460,7 +464,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 api_key = os.environ.get("GEMINI_API_KEY", "").strip()
                 if not api_key:
                     return self._send_json({"ok": False, "error": "GEMINI_API_KEY not configured on Cloud Run"}, status=503)
-                model = str(body.get("model") or "gemini-3.5-flash-lite").strip()
+                model = str(body.get("model") or "gemini-2.5-flash").strip()
                 prompt = str(body.get("prompt") or "").strip()
                 contents = body.get("contents")
                 if not contents and not prompt:
@@ -478,15 +482,27 @@ class StudioHandler(SimpleHTTPRequestHandler):
                         req_body["systemInstruction"] = {"parts": [{"text": f"{mem_prefix}{str(si or '')}".strip()}]}
                 if isinstance(body.get("generationConfig"), dict):
                     req_body["generationConfig"] = body["generationConfig"]
-                g_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-                g_req = _ureq.Request(
-                    g_url,
-                    data=json.dumps(req_body).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
+                def _call_ai_gemini(m):
+                    req = _ureq.Request(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}",
+                        data=json.dumps(req_body).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    return json.loads(_ureq.urlopen(req, timeout=45).read().decode("utf-8"))
                 try:
-                    g_res = json.loads(_ureq.urlopen(g_req, timeout=45).read().decode("utf-8"))
+                    try:
+                        g_res = _call_ai_gemini(model)
+                    except _uerr.HTTPError as he404:
+                        if he404.code != 404:
+                            raise
+                        ml = json.loads(_ureq.urlopen(f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}", timeout=15).read().decode()).get("models", [])
+                        cands_m = [x["name"].split("/")[-1] for x in ml if "generateContent" in (x.get("supportedGenerationMethods") or []) and "gemini" in x.get("name", "")]
+                        flash_m = [m for m in cands_m if "flash" in m and "lite" not in m and "tts" not in m and "image" not in m and "live" not in m] or cands_m
+                        if not flash_m:
+                            raise
+                        model = flash_m[-1]
+                        g_res = _call_ai_gemini(model)
                     text = ""
                     cands = g_res.get("candidates") or []
                     if cands:

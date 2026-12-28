@@ -72,7 +72,71 @@ class ProxyCache:
 _celestrak_cache = ProxyCache("Celestrak", 86400, 3600, CELESTRAK_FALLBACK)
 _opensky_cache = ProxyCache("OpenSky", 600, 60, OPENSKY_FALLBACK)
 _rainviewer_cache = ProxyCache("RainViewer", 600, 60, None)
+_AQI_CITIES = [
+    ("New York", 40.7128, -74.0060), ("London", 51.5074, -0.1278),
+    ("Tokyo", 35.6762, 139.6503), ("Delhi", 28.6139, 77.2090),
+    ("Beijing", 39.9042, 116.4074), ("Los Angeles", 34.0522, -118.2437),
+    ("Paris", 48.8566, 2.3522), ("Cairo", 30.0444, 31.2357),
+    ("Sydney", -33.8688, 151.2093), ("Sao Paulo", -23.5505, -46.6333),
+    ("Singapore", 1.3521, 103.8198), ("Seoul", 37.5665, 126.9780),
+    ("Vancouver", 49.2827, -123.1207), ("Mexico City", 19.4326, -99.1332),
+    ("Lagos", 6.5244, 3.3792), ("Mumbai", 19.0760, 72.8777),
+]
+
+OPENAQ_FALLBACK = {
+    "results": [
+        {
+            "location": name,
+            "coordinates": {"latitude": lat, "longitude": lng},
+            "measurements": [{"parameter": "pm25", "value": 18.0, "unit": "µg/m³"}],
+        }
+        for name, lat, lng in _AQI_CITIES[:6]
+    ]
+}
+
+
+def _fetch_openaq():
+    api_key = os.environ.get("OPENAQ_API_KEY", "").strip()
+    if api_key:
+        req = urllib.request.Request(
+            "https://api.openaq.org/v3/parameters/2/latest?limit=100",
+            headers={"User-Agent": UA, "Accept": "application/json", "X-API-Key": api_key},
+        )
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = json.loads(r.read().decode("utf-8", errors="replace"))
+        results = []
+        for item in raw.get("results") or []:
+            coords = item.get("coordinates") or {}
+            lat, lng = coords.get("latitude"), coords.get("longitude")
+            val = item.get("value")
+            if lat is not None and lng is not None and val is not None:
+                results.append({
+                    "location": str(item.get("locationsId") or item.get("sensorsId") or "OpenAQ Station"),
+                    "coordinates": {"latitude": lat, "longitude": lng},
+                    "measurements": [{"parameter": "pm25", "value": val, "unit": "µg/m³"}],
+                })
+        if results:
+            return {"results": results}
+
+    lats = ",".join(str(c[1]) for c in _AQI_CITIES)
+    lngs = ",".join(str(c[2]) for c in _AQI_CITIES)
+    url = f"https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lats}&longitude={lngs}&current=pm2_5"
+    raw = json.loads(_http_get(url, timeout=20))
+    items = raw if isinstance(raw, list) else [raw]
+    results = []
+    for (name, lat, lng), entry in zip(_AQI_CITIES, items):
+        val = ((entry.get("current") or {}).get("pm2_5"))
+        if val is not None:
+            results.append({
+                "location": name,
+                "coordinates": {"latitude": lat, "longitude": lng},
+                "measurements": [{"parameter": "pm25", "value": round(float(val), 1), "unit": "µg/m³"}],
+            })
+    return {"results": results} if results else OPENAQ_FALLBACK
+
+
 _gdelt_cache = ProxyCache("GDELT", 43200, 3600, GDELT_FALLBACK)
+_openaq_cache = ProxyCache("OpenAQ", 1800, 300, OPENAQ_FALLBACK)
 
 
 def _http_get(url: str, timeout: int = 20) -> str:
@@ -127,6 +191,10 @@ def handle_dvg_get(handler, path: str, query_str: str):
 
     if path == "/api/dvg/proxy/gdelt":
         data = _gdelt_cache.get(_fetch_gdelt)
+        return handler._send_json(data, 200) if data else handler._send_json({"error": "Service Unavailable"}, 503)
+
+    if path == "/api/dvg/proxy/openaq":
+        data = _openaq_cache.get(_fetch_openaq)
         return handler._send_json(data, 200) if data else handler._send_json({"error": "Service Unavailable"}, 503)
 
     return handler._send_json({"error": f"Unknown DVG proxy route: {path}"}, 404)
