@@ -6,6 +6,11 @@ import unittest
 import urllib.error
 import urllib.request
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import server
 
 
@@ -40,7 +45,7 @@ class AppsBackendServerTests(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual(data["status"], "ok")
         self.assertEqual(data["service"], "apps-backend")
-        self.assertEqual(data["version"], "71.3.6")
+        self.assertEqual(data["version"], "71.3.7")
 
     def test_favicon_returns_204(self):
         status, _ = self._req("/favicon.ico")

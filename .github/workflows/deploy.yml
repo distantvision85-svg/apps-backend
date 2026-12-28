@@ -20,8 +20,9 @@ jobs:
 
       - name: Validate Python syntax & run unit tests
         run: |
+          python3 -m pip install --quiet numpy pillow
           python3 -m py_compile server.py scripts/*.py tests/*.py
-          python3 -m unittest discover -s tests -v
+          PYTHONPATH=. python3 -m unittest discover -s tests -v
 
       - uses: google-github-actions/auth@v3
         with:
