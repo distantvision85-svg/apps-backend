@@ -18,8 +18,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate Python syntax
-        run: python3 -m py_compile server.py scripts/*.py
+      - name: Validate Python syntax & run unit tests
+        run: |
+          python3 -m py_compile server.py scripts/*.py tests/*.py
+          python3 -m unittest discover -s tests -v
 
       - uses: google-github-actions/auth@v3
         with:
