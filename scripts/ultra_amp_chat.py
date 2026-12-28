@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Retro-Amp Online Chat Room & Direct Messenger Backend Module (v2.0 — Hardened).
-Mounted under /api/retro-amp/chat/* in apps-backend (Cloud Run).
+Ultra-Amp Online Chat Room & Direct Messenger Backend Module (v2.0 — Hardened).
+Mounted under /api/ultra-amp/chat/* (with /api/ultra-amp/chat/* legacy alias) in apps-backend (Cloud Run).
 
 Security Features (v2.0):
 - Secret per-device session tokens (256-bit random token, SHA-256 hashed at rest,
@@ -25,7 +25,7 @@ from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs
 
-DB_PATH = os.environ.get("RETRO_AMP_CHAT_DB", "/tmp/retro_amp_chat.db")
+DB_PATH = os.environ.get("ULTRA_AMP_CHAT_DB", os.environ.get("RETRO_AMP_CHAT_DB", "/tmp/ultra_amp_chat.db"))
 PRESENCE_TTL_SEC = 90.0
 MAX_TEXT_LEN = 1200  # Accommodates AES-256-GCM Base64 ciphertext for 500-char plaintext
 MAX_PUBKEY_LEN = 512
@@ -142,7 +142,7 @@ def _verify_session_locked(client_id: str, token: str) -> Tuple[bool, int, str]:
     """
     Returns (ok, http_status, error_message).
     - 401 'session_expired' when client_id is unknown (e.g. after container cold start)
-      so Retro-Amp auto-registers seamlessly.
+      so Ultra-Amp auto-registers seamlessly.
     - 403 'Invalid session token' when token does not match stored hash (impersonation attempt).
     """
     conn = _get_db()
@@ -300,7 +300,7 @@ def _room_list_locked() -> List[Dict[str, Any]]:
     ]
 
 
-def get_retro_amp_chat_capabilities() -> Dict[str, Any]:
+def get_ultra_amp_chat_capabilities() -> Dict[str, Any]:
     with _LOCK:
         _prune_presence_locked(time.time())
         online_count = len(_PRESENCE)
@@ -312,14 +312,14 @@ def get_retro_amp_chat_capabilities() -> Dict[str, Any]:
         "public_rooms": len(PUBLIC_ROOMS),
         "online_users": online_count,
         "endpoints": [
-            "GET /api/retro-amp/chat/health",
-            "POST /api/retro-amp/chat/register",
-            "GET /api/retro-amp/chat/rooms",
-            "POST /api/retro-amp/chat/rooms/create",
-            "POST /api/retro-amp/chat/presence",
-            "GET /api/retro-amp/chat/messages",
-            "POST /api/retro-amp/chat/messages",
-            "GET /api/retro-amp/chat/dms",
+            "GET /api/ultra-amp/chat/health",
+            "POST /api/ultra-amp/chat/register",
+            "GET /api/ultra-amp/chat/rooms",
+            "POST /api/ultra-amp/chat/rooms/create",
+            "POST /api/ultra-amp/chat/presence",
+            "GET /api/ultra-amp/chat/messages",
+            "POST /api/ultra-amp/chat/messages",
+            "GET /api/ultra-amp/chat/dms",
         ],
     }
 
@@ -337,20 +337,27 @@ def _row_to_msg(row: sqlite3.Row) -> Dict[str, Any]:
     }
 
 
-def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> None:
+def _normalize_chat_path(path: str) -> str:
+    if path.startswith("/api/retro-amp/chat/"):
+        return "/api/ultra-amp/chat/" + path[len("/api/retro-amp/chat/"):]
+    return path
+
+
+def handle_ultra_amp_chat_get(handler: Any, path: str, query_string: str) -> None:
+    path = _normalize_chat_path(path)
     qs = parse_qs(query_string or "")
 
-    if path == "/api/retro-amp/chat/health":
-        caps = get_retro_amp_chat_capabilities()
-        return handler._send_json({"ok": True, "service": "retro-amp-chat", **caps})
+    if path == "/api/ultra-amp/chat/health":
+        caps = get_ultra_amp_chat_capabilities()
+        return handler._send_json({"ok": True, "service": "ultra-amp-chat", **caps})
 
-    if path == "/api/retro-amp/chat/rooms":
+    if path == "/api/ultra-amp/chat/rooms":
         with _LOCK:
             rooms = _room_list_locked()
             online_all = _list_online_locked(None)
         return handler._send_json({"ok": True, "rooms": rooms, "online_users": online_all})
 
-    if path == "/api/retro-amp/chat/messages":
+    if path == "/api/ultra-amp/chat/messages":
         client_id = _validate_client_id(qs.get("client_id", [""])[0])
         if not client_id:
             return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
@@ -423,7 +430,7 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
             }
         )
 
-    if path == "/api/retro-amp/chat/dms":
+    if path == "/api/ultra-amp/chat/dms":
         client_id = _validate_client_id(qs.get("client_id", [""])[0])
         if not client_id:
             return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
@@ -486,8 +493,9 @@ def handle_retro_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
     return handler._send_json({"ok": False, "error": f"Unknown chat endpoint: {path}"}, status=404)
 
 
-def handle_retro_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) -> None:
-    if path == "/api/retro-amp/chat/register":
+def handle_ultra_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) -> None:
+    path = _normalize_chat_path(path)
+    if path == "/api/ultra-amp/chat/register":
         client_id = _validate_client_id(body.get("client_id"))
         if not client_id:
             return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
@@ -544,7 +552,7 @@ def handle_retro_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) ->
             status=201,
         )
 
-    if path == "/api/retro-amp/chat/presence":
+    if path == "/api/ultra-amp/chat/presence":
         client_id = _validate_client_id(body.get("client_id"))
         if not client_id:
             return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
@@ -574,7 +582,7 @@ def handle_retro_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) ->
             }
         )
 
-    if path == "/api/retro-amp/chat/rooms/create":
+    if path == "/api/ultra-amp/chat/rooms/create":
         client_id = _validate_client_id(body.get("client_id"))
         if not client_id:
             return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)
@@ -588,7 +596,7 @@ def handle_retro_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) ->
             _touch_presence_locked(client_id, handle=body.get("handle"), room=code)
         return handler._send_json({"ok": True, "room": code, "is_private": True})
 
-    if path == "/api/retro-amp/chat/messages":
+    if path == "/api/ultra-amp/chat/messages":
         client_id = _validate_client_id(body.get("client_id"))
         if not client_id:
             return handler._send_json({"ok": False, "error": "Valid client_id required"}, status=400)

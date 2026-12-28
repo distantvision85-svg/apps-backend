@@ -55,7 +55,7 @@ from dvg_routes import handle_dvg_get, handle_dvg_post
 from memory_bridge import build_memory_system_prefix, handle_memory_get, handle_memory_post
 from stock_rag import build_stock_design_prompt, infer_stock_category, select_benchmarks
 from retrieval_engine import embed_texts, get_retrieval_capabilities, hybrid_search
-from retro_amp_chat import get_retro_amp_chat_capabilities, handle_retro_amp_chat_get, handle_retro_amp_chat_post
+from ultra_amp_chat import get_ultra_amp_chat_capabilities, handle_ultra_amp_chat_get, handle_ultra_amp_chat_post
 
 
 def _execute_job_worker(job_type: str, payload: dict) -> dict:
@@ -287,17 +287,17 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 "status": "ok",
                 "vision": get_vision_capabilities(),
                 "service": "apps-backend",
-                "version": "71.3.2",
+                "version": "71.3.3",
                 "workers": JOB_MANAGER.max_workers if JOB_MANAGER else 0,
                 "cad": get_cad_capabilities(),
                 "segmentation": get_segmentation_capabilities(),
                 "retrieval": get_retrieval_capabilities(),
-                "retro_amp_chat": get_retro_amp_chat_capabilities(),
+                "ultra_amp_chat": get_ultra_amp_chat_capabilities(),
             })
         if path.startswith("/api/dvg/proxy/"):
             return handle_dvg_get(self, path, parsed.query)
-        if path.startswith("/api/retro-amp/chat/"):
-            return handle_retro_amp_chat_get(self, path, parsed.query)
+        if path.startswith("/api/ultra-amp/chat/") or path.startswith("/api/retro-amp/chat/"):
+            return handle_ultra_amp_chat_get(self, path, parsed.query)
 
         if path == "/api/vision/calibration-mat":
             qs = parse_qs(parsed.query)
@@ -363,13 +363,13 @@ class StudioHandler(SimpleHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith("/api/retro-amp/chat/"):
+        if path.startswith("/api/ultra-amp/chat/") or path.startswith("/api/retro-amp/chat/"):
             try:
                 body = self._read_json()
             except Exception as exc:
                 return self._send_json({"ok": False, "error": f"Invalid JSON payload: {exc}"}, status=400)
             try:
-                return handle_retro_amp_chat_post(self, path, body)
+                return handle_ultra_amp_chat_post(self, path, body)
             except Exception as exc:
                 return self._send_json({"ok": False, "error": str(exc)}, status=500)
         if not self._check_basic_auth():
