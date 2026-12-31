@@ -288,7 +288,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 "status": "ok",
                 "vision": get_vision_capabilities(),
                 "service": "apps-backend",
-                "version": "71.3.7",
+                "version": "71.3.8",
                 "workers": JOB_MANAGER.max_workers if JOB_MANAGER else 0,
                 "cad": get_cad_capabilities(),
                 "segmentation": get_segmentation_capabilities(),

@@ -45,7 +45,7 @@ class AppsBackendServerTests(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual(data["status"], "ok")
         self.assertEqual(data["service"], "apps-backend")
-        self.assertEqual(data["version"], "71.3.7")
+        self.assertEqual(data["version"], "71.3.8")
 
     def test_favicon_returns_204(self):
         status, _ = self._req("/favicon.ico")
