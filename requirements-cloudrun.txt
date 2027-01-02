@@ -1,5 +1,5 @@
 # Headless Cloud Run Python Dependencies (Gun-Smith Studio v84)
-numpy>=1.26.0
+numpy>=2.6.0
 pillow>=10.0.0
 opencv-python-headless>=4.9.0
 trimesh>=4.4.0
