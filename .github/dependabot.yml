@@ -1,3 +1,4 @@
+# Weekly automated dependency updates for Python packages (pip) and GitHub Actions.
 version: 2
 updates:
   - package-ecosystem: "pip"

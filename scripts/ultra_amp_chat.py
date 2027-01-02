@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""
-Ultra-Amp Online Chat Room & Direct Messenger Backend Module (v2.0 — Hardened).
-Mounted under /api/ultra-amp/chat/* (with /api/ultra-amp/chat/* legacy alias) in apps-backend (Cloud Run).
+"""Ultra-Amp Online Chat Room & Direct Messenger Backend Module (v2.0 — Hardened).
 
-Security Features (v2.0):
-- Secret per-device session tokens (256-bit random token, SHA-256 hashed at rest,
-  verified in constant time via X-Chat-Token header) — prevents handle spoofing & DM snooping.
-- Public key directory (EC P-256 X.509 public keys per client_id) for client-side ECDH E2EE DMs.
-- Transparent relay for AES-256-GCM E2EE ciphertext payloads (e2ee:dm1:* and e2ee:rm1:*).
-- Per-client sliding-window rate limiting + bounded SQLite WAL storage.
+Mounted under `/api/ultra-amp/chat/*` (with `/api/retro-amp/chat/*` legacy
+alias) in `apps-backend` on Cloud Run.
+
+Security features:
+- Per-device 256-bit random session tokens, SHA-256 hashed at rest and
+  verified in constant time via the `X-Chat-Token` header to prevent handle
+  spoofing and DM snooping.
+- Public key directory storing client-supplied EC P-256 X.509 public keys per
+  `client_id` for client-side ECDH end-to-end encrypted DMs.
+- Transparent relay for AES-256-GCM E2EE ciphertext payloads (`e2ee:dm1:*` and
+  `e2ee:rm1:*`).
+- Per-client sliding-window rate limiting and bounded SQLite WAL storage.
 """
 
 from __future__ import annotations
@@ -57,10 +61,19 @@ _RATE_LOG: Dict[str, Deque[float]] = {}
 
 
 def _hash_token(token: str) -> str:
+    """Return the hex-encoded SHA-256 digest of a raw session token."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _get_db() -> sqlite3.Connection:
+    """Lazily open, initialize, and migrate the shared SQLite WAL connection.
+
+    Caller must hold `_LOCK` because a single `check_same_thread=False`
+    connection is shared across `ThreadingHTTPServer` worker threads.
+
+    Returns:
+        Initialized `sqlite3.Connection` with `sqlite3.Row` factory enabled.
+    """
     global _DB_CONN
     if _DB_CONN is not None:
         return _DB_CONN
@@ -107,16 +120,19 @@ def _get_db() -> sqlite3.Connection:
 
 
 def _clean_text(val: Any, max_len: int) -> str:
+    """Replace ASCII control characters with spaces, trim, and clamp to `max_len`."""
     s = _CONTROL_CHARS_RE.sub(" ", str(val or "")).strip()
     return s[:max_len]
 
 
 def _validate_client_id(val: Any) -> Optional[str]:
+    """Return a valid client ID matching `_CLIENT_ID_RE`, or `None` if invalid."""
     cid = str(val or "").strip()
     return cid if _CLIENT_ID_RE.match(cid) else None
 
 
 def _clean_handle(val: Any, fallback_id: str) -> str:
+    """Sanitize a display handle (2..24 chars) or generate a fallback `Listener-XXXX`."""
     h = _clean_text(val, 24)
     if len(h) < 2:
         return f"Listener-{fallback_id[:4].upper()}"
@@ -124,6 +140,7 @@ def _clean_handle(val: Any, fallback_id: str) -> str:
 
 
 def _clean_pubkey(val: Any) -> str:
+    """Validate and return a Base64-encoded EC P-256 public key, or `""` if invalid."""
     s = str(val or "").strip()
     if not s or len(s) > MAX_PUBKEY_LEN:
         return ""
@@ -131,6 +148,7 @@ def _clean_pubkey(val: Any) -> str:
 
 
 def _extract_token(handler: Any) -> str:
+    """Extract the `X-Chat-Token` header value from `handler` (case-insensitive)."""
     headers = getattr(handler, "headers", None)
     if headers is None:
         return ""
@@ -139,11 +157,13 @@ def _extract_token(handler: Any) -> str:
 
 
 def _verify_session_locked(client_id: str, token: str) -> Tuple[bool, int, str]:
-    """
-    Returns (ok, http_status, error_message).
-    - 401 'session_expired' when client_id is unknown (e.g. after container cold start)
-      so Ultra-Amp auto-registers seamlessly.
-    - 403 'Invalid session token' when token does not match stored hash (impersonation attempt).
+    """Verify `client_id` against its stored SHA-256 session token hash (caller holds `_LOCK`).
+
+    Returns:
+        Tuple `(ok, http_status, error_message)` where:
+        - `401 "session_expired"` indicates an unknown `client_id` (e.g., after a
+          Cloud Run cold start) so the frontend can seamlessly re-register.
+        - `403 "Invalid session token"` signals a mismatched token / spoofing attempt.
     """
     conn = _get_db()
     row = conn.execute(
@@ -159,6 +179,19 @@ def _verify_session_locked(client_id: str, token: str) -> Tuple[bool, int, str]:
 
 
 def _normalize_room(raw_room: Any, client_id: Optional[str] = None) -> Optional[str]:
+    """Normalize and authorize a public room, private `#CODE`, or `dm:<a:b>` identifier.
+
+    For DM rooms, participants are sorted lexicographically (`dm:<lo>:<hi>`) so
+    both peers map to the same room key, and `client_id` must be one of the two
+    participants to prevent unauthorized DM reads/writes.
+
+    Args:
+        raw_room: User-supplied room string (defaults to `"#lounge"` when blank).
+        client_id: Requesting client's validated ID for DM membership checks.
+
+    Returns:
+        Normalized room key, or `None` if malformed or unauthorized.
+    """
     r = str(raw_room or "").strip()
     if not r:
         return "#lounge"
@@ -187,6 +220,7 @@ def _normalize_room(raw_room: Any, client_id: Optional[str] = None) -> Optional[
 
 
 def _validate_track_url(val: Any) -> str:
+    """Allow only `http://` or `https://` track URLs within `MAX_TRACK_URL_LEN`."""
     u = str(val or "").strip()
     if not u or len(u) > MAX_TRACK_URL_LEN:
         return ""
@@ -197,6 +231,7 @@ def _validate_track_url(val: Any) -> str:
 
 
 def _prune_presence_locked(now: float) -> None:
+    """Evict in-memory presence entries older than `PRESENCE_TTL_SEC` (caller holds `_LOCK`)."""
     cutoff = now - PRESENCE_TTL_SEC
     stale = [cid for cid, info in _PRESENCE.items() if info.get("last_seen", 0.0) < cutoff]
     for cid in stale:
@@ -210,6 +245,7 @@ def _touch_presence_locked(
     now_playing: Optional[str] = None,
     public_key: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """Refresh in-memory presence and persist handle/public-key updates (caller holds `_LOCK`)."""
     now = time.time()
     _prune_presence_locked(now)
     existing = _PRESENCE.get(client_id, {})
@@ -250,6 +286,7 @@ def _touch_presence_locked(
 
 
 def _list_online_locked(room_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Return sorted list of active users, optionally filtered to a non-DM room (caller holds `_LOCK`)."""
     now = time.time()
     _prune_presence_locked(now)
     users = []
@@ -271,6 +308,7 @@ def _list_online_locked(room_filter: Optional[str] = None) -> List[Dict[str, Any
 
 
 def _check_rate_limit_locked(client_id: str) -> bool:
+    """Enforce a per-client sliding-window message limit (`RATE_MAX_MSGS` per `RATE_WINDOW_SEC`)."""
     now = time.time()
     dq = _RATE_LOG.setdefault(client_id, deque())
     while dq and now - dq[0] > RATE_WINDOW_SEC:
@@ -282,6 +320,7 @@ def _check_rate_limit_locked(client_id: str) -> bool:
 
 
 def _room_list_locked() -> List[Dict[str, Any]]:
+    """Build the public room directory annotated with live online counts (caller holds `_LOCK`)."""
     now = time.time()
     _prune_presence_locked(now)
     counts: Dict[str, int] = {}
@@ -301,6 +340,7 @@ def _room_list_locked() -> List[Dict[str, Any]]:
 
 
 def get_ultra_amp_chat_capabilities() -> Dict[str, Any]:
+    """Return chat subsystem metadata and current online user count for `/api/health`."""
     with _LOCK:
         _prune_presence_locked(time.time())
         online_count = len(_PRESENCE)
@@ -325,6 +365,7 @@ def get_ultra_amp_chat_capabilities() -> Dict[str, Any]:
 
 
 def _row_to_msg(row: sqlite3.Row) -> Dict[str, Any]:
+    """Convert a `chat_messages` SQLite row into the wire JSON message dict."""
     return {
         "id": int(row["id"]),
         "room": row["room"],
@@ -338,12 +379,23 @@ def _row_to_msg(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _normalize_chat_path(path: str) -> str:
+    """Rewrite legacy `/api/retro-amp/chat/*` paths to `/api/ultra-amp/chat/*`."""
     if path.startswith("/api/retro-amp/chat/"):
         return "/api/ultra-amp/chat/" + path[len("/api/retro-amp/chat/"):]
     return path
 
 
 def handle_ultra_amp_chat_get(handler: Any, path: str, query_string: str) -> None:
+    """Handle `GET /api/ultra-amp/chat/*` routes (`health`, `rooms`, `messages`, `dms`).
+
+    `health` and `rooms` are public; `messages` and `dms` require a valid
+    `client_id` + `X-Chat-Token` session pair.
+
+    Args:
+        handler: Active `StudioHandler` instance.
+        path: Request URL path (including legacy `/api/retro-amp/chat/*` alias).
+        query_string: Raw URL query string.
+    """
     path = _normalize_chat_path(path)
     qs = parse_qs(query_string or "")
 
@@ -494,6 +546,13 @@ def handle_ultra_amp_chat_get(handler: Any, path: str, query_string: str) -> Non
 
 
 def handle_ultra_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) -> None:
+    """Handle `POST /api/ultra-amp/chat/*` routes (`register`, `presence`, `rooms/create`, `messages`).
+
+    Args:
+        handler: Active `StudioHandler` instance.
+        path: Request URL path (including legacy `/api/retro-amp/chat/*` alias).
+        body: Parsed JSON request body.
+    """
     path = _normalize_chat_path(path)
     if path == "/api/ultra-amp/chat/register":
         client_id = _validate_client_id(body.get("client_id"))
@@ -591,6 +650,7 @@ def handle_ultra_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) ->
             ok, status_code, err_msg = _verify_session_locked(client_id, token)
             if not ok:
                 return handler._send_json({"ok": False, "error": err_msg}, status=status_code)
+            # Omit visually ambiguous characters (0/O, 1/I) from shareable room codes.
             alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
             code = "#" + "".join(secrets.choice(alphabet) for _ in range(6))
             _touch_presence_locked(client_id, handle=body.get("handle"), room=code)
@@ -631,6 +691,7 @@ def handle_ultra_amp_chat_post(handler: Any, path: str, body: Dict[str, Any]) ->
                 (room, client_id, entry["handle"], text, track_title, track_url, now_ms),
             )
             msg_id = int(cur.lastrowid)
+            # Prune oldest messages in this room to keep ephemeral SQLite storage bounded.
             conn.execute(
                 "DELETE FROM chat_messages WHERE room = ? AND id NOT IN ("
                 "SELECT id FROM chat_messages WHERE room = ? ORDER BY id DESC LIMIT ?)",

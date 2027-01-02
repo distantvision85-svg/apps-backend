@@ -1,3 +1,11 @@
+"""Unit tests for the `apps-backend` HTTP server (`server.py`).
+
+Spins up an ephemeral localhost `ThreadingHTTPServer` bound to port 0 and
+verifies public health/favicon routes, query-parameter validation, Cloud Run
+fail-closed authentication, and Bearer token enforcement without external
+network calls.
+"""
+
 import http.server
 import json
 import os
@@ -15,8 +23,11 @@ import server
 
 
 class AppsBackendServerTests(unittest.TestCase):
+    """Integration-style HTTP tests against `StudioHandler` on an ephemeral port."""
+
     @classmethod
     def setUpClass(cls):
+        """Start a shared `ThreadingHTTPServer` and `JobManager` for the test class."""
         server.JOB_MANAGER = server.JobManager(max_workers=2)
         cls.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.StudioHandler)
         cls.port = cls.httpd.server_address[1]
@@ -25,6 +36,7 @@ class AppsBackendServerTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        """Shut down the test HTTP server and release worker pool resources."""
         cls.httpd.shutdown()
         cls.httpd.server_close()
         if server.JOB_MANAGER:
@@ -32,6 +44,7 @@ class AppsBackendServerTests(unittest.TestCase):
             server.JOB_MANAGER = None
 
     def _req(self, path: str, headers=None):
+        """Issue a GET request against the local test server and return `(status, body)`."""
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", headers=headers or {})
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
@@ -40,23 +53,27 @@ class AppsBackendServerTests(unittest.TestCase):
             return e.code, e.read().decode("utf-8", errors="ignore")
 
     def test_health_endpoint_returns_ok(self):
+        """Verify `/api/health` returns HTTP 200 with expected service metadata."""
         status, body = self._req("/api/health")
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(data["status"], "ok")
         self.assertEqual(data["service"], "apps-backend")
-        self.assertEqual(data["version"], "71.3.8")
+        self.assertEqual(data["version"], "71.3.9")
 
     def test_favicon_returns_204(self):
+        """Verify `/favicon.ico` returns HTTP 204 without requiring auth."""
         status, _ = self._req("/favicon.ico")
         self.assertEqual(status, 204)
 
     def test_calibration_mat_rejects_non_numeric_params(self):
+        """Verify `/api/vision/calibration-mat` rejects malformed numeric query values with 400."""
         status, body = self._req("/api/vision/calibration-mat?width_mm=bad")
         self.assertEqual(status, 400)
         self.assertIn("Invalid numeric", body)
 
     def test_auth_fails_closed_on_cloud_run_when_unconfigured(self):
+        """Verify protected routes return 503 on Cloud Run when auth secrets are unset."""
         old_env = {k: os.environ.get(k) for k in ("K_SERVICE", "GSS_AUTH_PASS", "GSS_API_TOKEN", "GSS_ALLOW_UNAUTHENTICATED")}
         try:
             os.environ["K_SERVICE"] = "apps-backend"
@@ -73,6 +90,7 @@ class AppsBackendServerTests(unittest.TestCase):
                     os.environ[k] = v
 
     def test_bearer_token_auth_enforcement(self):
+        """Verify Bearer auth rejects missing/wrong tokens with 401 and admits valid tokens."""
         old_token = os.environ.get("GSS_API_TOKEN")
         old_pass = os.environ.get("GSS_AUTH_PASS")
         try:

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""
-Gun-Smith Studio Precision CAD/CAM Engine (v70)
-Primary Kernel: build123d (OpenCASCADE B-Rep / NURBS) -> STEP, STL, GLB, DXF
-Fast Fallback:  manifold3d / trimesh watertight mesh compiler when build123d is not installed.
+"""Gun-Smith Studio Precision CAD/CAM Engine.
+
+Primary kernel: `build123d` (OpenCASCADE B-Rep / NURBS) -> STEP, STL, GLB, DXF.
+Fast fallback: pure-Python watertight binary STL loft compiler when `build123d`
+is not installed, plus `manifold3d` watertight boolean subtraction for mesh
+cutters.
 
 Shared Coordinate System (inches):
-  X = 0.0 -> Receiver front face / breech face (+X toward muzzle, -X toward buttstock)
-  Y = 0.0 -> Bore centerline (+Y up, -Y down)
-  Z = 0.0 -> Plane of symmetry (+Z right, -Z left)
+    X = 0.0 -> Receiver front face / breech face (+X toward muzzle, -X toward buttstock)
+    Y = 0.0 -> Bore centerline (+Y up, -Y down)
+    Z = 0.0 -> Plane of symmetry (+Z right, -Z left)
 """
 
 import hashlib
@@ -21,10 +23,12 @@ INCH_TO_MM = 25.4
 
 
 def _has_module(name: str) -> bool:
+    """Return `True` if Python module `name` is discoverable without importing it."""
     return importlib.util.find_spec(name) is not None
 
 
 def get_cad_capabilities() -> dict:
+    """Report installed CAD/mesh export libraries for `/api/health`."""
     return {
         "build123d": _has_module("build123d"),
         "manifold3d": _has_module("manifold3d"),
@@ -36,14 +40,16 @@ def get_cad_capabilities() -> dict:
 
 
 def recipe_hash(recipe: dict) -> str:
+    """Compute a deterministic 12-hex-character content hash for a CAD recipe dict."""
     canonical = json.dumps(recipe, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()[:12]
 
 
 def _default_stock_stations(recipe: dict) -> List[dict]:
-    """
-    Build anatomically anchored cross-section stations from parametric sliders.
-    Matches Gun-Smith Studio v66+ convention: xButt = triggerX - lop.
+    """Build anatomically anchored cross-section stations from parametric sliders.
+
+    Follows the Gun-Smith Studio v66+ convention `xButt = triggerX - lop` along
+    the shared bore-centerline coordinate system (inches).
     """
     lop = float(recipe.get("lop_in", 13.5))
     trigger_x = float(recipe.get("trigger_x_in", -6.25))
@@ -66,7 +72,13 @@ def _default_stock_stations(recipe: dict) -> List[dict]:
 
 
 def _compile_with_build123d(recipe: dict, out_dir: Path, stem: str, formats: List[str]) -> dict:
-    """True OpenCASCADE B-Rep solid compilation using build123d (units in mm for STEP)."""
+    """Compile an OpenCASCADE B-Rep solid via `build123d` (converted to mm for STEP).
+
+    Lofts organic stock stations (or builds a prismatic modern chassis), applies
+    Stage-2 sculpt operations, subtracts barrel channel, receiver mortise,
+    recoil lug pocket, bedding pillar bores, and optional two-piece/thumbhole
+    features, then exports requested STEP/STL/GLB artifacts.
+    """
     import build123d as bd
 
     s = INCH_TO_MM
@@ -221,9 +233,10 @@ def _compile_with_build123d(recipe: dict, out_dir: Path, stem: str, formats: Lis
 
 
 def _compile_fallback_mesh(recipe: dict, out_dir: Path, stem: str, formats: List[str]) -> dict:
-    """
-    Lightweight pure-Python STL/JSON preview fallback when build123d is not yet installed.
-    Generates a watertight lofted binary STL directly from parametric stations.
+    """Generate a watertight lofted binary STL preview when `build123d` is unavailable.
+
+    Samples 24-segment elliptical rings at each parametric station, stitches
+    quad strips with outward-facing end caps, and computes 3-axis CNC bed bounds.
     """
     import struct
 
@@ -250,7 +263,7 @@ def _compile_fallback_mesh(recipe: dict, out_dir: Path, stem: str, formats: List
             tris.append((r0[k], r1[k], r1[kn]))
             tris.append((r0[k], r1[kn], r0[kn]))
 
-    # End caps
+    # End caps with opposite winding on min-X vs max-X faces to keep normals outward.
     for ring, flip in ((rings[0], True), (rings[-1], False)):
         cx = sum(p[0] for p in ring) / n_seg
         cy = sum(p[1] for p in ring) / n_seg
@@ -294,7 +307,16 @@ def _compile_fallback_mesh(recipe: dict, out_dir: Path, stem: str, formats: List
 
 
 def compile_recipe(recipe: dict, output_dir: str = "data/meshes", formats: Optional[List[str]] = None) -> dict:
-    """Compile a unified Gun-Smith Studio JSON feature recipe with content-hash caching."""
+    """Compile a Gun-Smith Studio JSON feature recipe with content-hash output naming.
+
+    Args:
+        recipe: Parametric stock/action recipe dictionary.
+        output_dir: Destination directory for exported CAD files.
+        formats: Requested export formats (defaults to `["step", "glb", "stl"]`).
+
+    Returns:
+        Compilation result dict with `engine`, `hash`, `bounds_in`, `cnc_bed_pass`, and `files`.
+    """
     formats = [f.lower() for f in (formats or ["step", "glb", "stl"])]
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -311,11 +333,20 @@ def compile_recipe(recipe: dict, output_dir: str = "data/meshes", formats: Optio
 
 
 def boolean_subtract_meshes(stock: dict, cutters: List[dict]) -> dict:
-    """
-    v88 Cloud Run Watertight Boolean Subtraction using manifold3d + spatial vertex welding.
-    Accepts flat float positions [x0,y0,z0,...] and optional int indices for stock and cutters,
-    welds coincident vertices so Three.js BufferGeometries form valid closed manifolds,
-    subtracts all cutters, and returns flat positions + indices.
+    """Perform watertight boolean subtraction via `manifold3d` with spatial vertex welding.
+
+    Accepts flat float `positions` (`[x0, y0, z0, ...]`) and optional int
+    `indices` for the base stock and each cutter mesh, welds coincident vertices
+    at `1e-4` in tolerance so Three.js `BufferGeometry` inputs form closed
+    manifolds, subtracts all cutters, and returns flat `positions` + `indices`.
+
+    Args:
+        stock: Base mesh dictionary (`positions`, optional `indices`).
+        cutters: List of cutter mesh dictionaries to subtract from `stock`.
+
+    Returns:
+        Dict with `ok`, `engine`, `cutters_applied`, `vertex_count`,
+        `triangle_count`, `positions`, and `indices` (or `error` on failure).
     """
     if not _has_module("manifold3d"):
         return {"ok": False, "error": "manifold3d not installed on server"}

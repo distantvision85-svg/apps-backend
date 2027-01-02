@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""
-Unified Vision Analytics Engine for Apps Backend (CPU-only Cloud Run compatible).
+"""Unified Vision Analytics Engine for Apps Backend (CPU-only Cloud Run compatible).
 
 Capabilities:
-  1. Printable 4-corner ArUco calibration mat generator (PNG).
-  2. Automatic ArUco scale + 4-corner perspective rectification (OpenCV 4.x).
-  3. Calibrated 2D outer contour + inner hole extraction -> JSON, SVG, R12 DXF.
-  4. Hybrid object recognition (Gemini Vision structured boxes + OpenCV refinement).
-  5. Calibrated frame-by-frame analytical video / keyframe measurement (Lucas-Kanade).
-  6. Two-view orthographic Visual Hull 3D mesh reconstruction (trimesh / manifold).
+    1. Printable 4-corner ArUco calibration mat generator (PNG).
+    2. Automatic ArUco scale + 4-corner perspective rectification (OpenCV 4.x).
+    3. Calibrated 2D outer contour + inner hole extraction -> JSON, SVG, R12 DXF.
+    4. Hybrid object recognition (Gemini Vision structured boxes + OpenCV refinement).
+    5. Calibrated frame-by-frame analytical video / keyframe measurement (Lucas-Kanade).
+    6. Two-view orthographic Visual Hull 3D mesh reconstruction (trimesh / manifold).
 """
 
 import base64
@@ -42,6 +41,7 @@ except ImportError:
 
 
 def get_vision_capabilities() -> Dict[str, Any]:
+    """Report installed vision/geometry dependencies and mounted endpoints for `/api/health`."""
     return {
         "opencv": HAS_CV2,
         "opencv_version": getattr(cv2, "__version__", None) if HAS_CV2 else None,
@@ -59,7 +59,14 @@ def get_vision_capabilities() -> Dict[str, Any]:
 
 
 def _decode_base64_image(b64: str) -> np.ndarray:
-    """Decode base64 image string (with or without data URL header) to BGR ndarray."""
+    """Decode a base64 image string (with or without data-URI header) to a BGR ndarray.
+
+    Uses OpenCV when available and falls back to PIL (converting RGB -> BGR) so
+    downstream helpers always receive OpenCV channel order.
+
+    Raises:
+        ValueError: If OpenCV fails to decode the image buffer.
+    """
     if "," in b64:
         b64 = b64.split(",", 1)[1]
     raw = base64.b64decode(b64)
@@ -74,7 +81,7 @@ def _decode_base64_image(b64: str) -> np.ndarray:
 
 
 def _rdp(points: np.ndarray, eps: float) -> np.ndarray:
-    """Ramer-Douglas-Peucker polyline simplification (NumPy 2.x safe)."""
+    """Simplify a 2D polyline with Ramer-Douglas-Peucker (explicit 2D cross product for NumPy 2.x)."""
     if len(points) < 3 or eps <= 0:
         return points
     start, end = points[0], points[-1]
@@ -94,6 +101,7 @@ def _rdp(points: np.ndarray, eps: float) -> np.ndarray:
 
 
 def _polygon_area(pts: List[List[float]]) -> float:
+    """Compute unsigned 2D polygon area using the shoelace formula."""
     if len(pts) < 3:
         return 0.0
     n = len(pts)
@@ -101,6 +109,11 @@ def _polygon_area(pts: List[List[float]]) -> float:
 
 
 def _build_svg(outer: List[List[float]], holes: List[List[List[float]]]) -> str:
+    """Export calibrated outer contour and inner holes as an `evenodd` SVG path.
+
+    Flips Y coordinates (`-p[1]`) to convert CAD Y-up coordinates into SVG Y-down
+    screen space.
+    """
     all_pts = outer + [p for h in holes for p in h]
     xs = [p[0] for p in all_pts]
     ys = [-p[1] for p in all_pts]
@@ -122,6 +135,7 @@ def _build_svg(outer: List[List[float]], holes: List[List[List[float]]]) -> str:
 
 
 def _build_dxf(outer: List[List[float]], holes: List[List[List[float]]]) -> str:
+    """Export calibrated contours as an AutoCAD R12 ASCII DXF (`OUTER` and `HOLES` layers)."""
     lines = ["0", "SECTION", "2", "ENTITIES"]
 
     def add_poly(pts, layer):
@@ -143,7 +157,20 @@ def generate_calibration_mat_png(
     marker_mm: float = 24.0,
     dpi: int = 150,
 ) -> bytes:
-    """Generate a printable PNG calibration mat with 4 DICT_4X4_50 ArUco markers (IDs 0..3)."""
+    """Generate a printable PNG calibration mat with 4 `DICT_4X4_50` ArUco markers (IDs 0..3).
+
+    Args:
+        width_mm: Active inner mat width in millimeters.
+        height_mm: Active inner mat height in millimeters.
+        marker_mm: Side length of each square corner marker in millimeters.
+        dpi: Print resolution in dots per inch.
+
+    Returns:
+        Raw PNG bytes ready for HTTP response or disk export.
+
+    Raises:
+        RuntimeError: If OpenCV ArUco is unavailable or PNG encoding fails.
+    """
     if not (HAS_CV2 and HAS_ARUCO):
         raise RuntimeError("OpenCV ArUco is required to generate calibration mats")
     px_per_mm = dpi / 25.4
@@ -186,7 +213,16 @@ def detect_aruco_calibration(
     marker_mm: float = 24.0,
     px_per_mm: float = 6.0,
 ) -> Dict[str, Any]:
-    """Detect DICT_4X4_50 ArUco markers for automatic mm/px scale and 4-corner rectification."""
+    """Detect `DICT_4X4_50` ArUco markers for automatic mm/px scale and 4-corner rectification.
+
+    When all four corner markers (IDs 0..3) are visible, warps `img_bgr` into a
+    metric orthographic view at `px_per_mm`; otherwise estimates scale from the
+    mean detected marker edge length.
+
+    Returns:
+        Dict containing `detected`, `marker_ids`, `marker_count`, `rectified`,
+        `scale_mm_per_px`, and optional `rectified_img` ndarray.
+    """
     if not (HAS_CV2 and HAS_ARUCO):
         return {"detected": False, "reason": "aruco_unavailable"}
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
@@ -233,7 +269,21 @@ def detect_aruco_calibration(
 
 
 def extract_calibrated_contour(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Extract calibrated outer contour + inner holes -> JSON, SVG, R12 DXF."""
+    """Extract calibrated 2D outer contour and inner holes as JSON, SVG, and R12 DXF.
+
+    Calibration priority:
+        1. `auto_aruco` (4-corner rectification or marker-edge scale in mm).
+        2. Manual 4-point perspective rectification (`rectify_px` + `rectify_real`).
+        3. Linear datum scale (`datum_px` / `datum_real`).
+
+    Args:
+        body: Request JSON with `image_base64` and optional calibration,
+            thresholding (`method`, `threshold`, `invert`), and `simplify` options.
+
+    Returns:
+        Dict containing calibration metadata, bounding box, `net_area`,
+        `outer_contour`, `holes`, `svg`, and `dxf`.
+    """
     if not HAS_CV2:
         raise RuntimeError("OpenCV is required for /api/vision/contour")
     if not body.get("image_base64"):
@@ -310,6 +360,7 @@ def extract_calibrated_contour(body: Dict[str, Any]) -> Dict[str, Any]:
         mask[max(0, h - pad_px) :, :pad_px] = 0
         mask[max(0, h - pad_px) :, max(0, w - pad_px) :] = 0
 
+    # RETR_CCOMP produces a 2-level hierarchy: top-level outer boundaries and immediate child holes.
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
     if not contours or hierarchy is None:
         return {"ok": False, "error": "No contours detected; try adjusting method/threshold/invert"}
@@ -359,7 +410,16 @@ def extract_calibrated_contour(body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def detect_objects_hybrid(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Hybrid object detection: Gemini Vision structured bounding boxes + optional OpenCV refinement."""
+    """Run Gemini Vision structured detection with optional ArUco scaling and OpenCV contour refinement.
+
+    Args:
+        body: Request JSON with `image_base64`, optional `classes`, `prompt`,
+            `model`, `auto_aruco` or `datum_px`/`datum_real`, and `refine_contours`.
+
+    Returns:
+        Dict with `ok`, `image_size`, `units`, `scale_units_per_px`, and
+        enriched `detections` (pixel boxes, optional real-world dimensions and polygons).
+    """
     if not body.get("image_base64"):
         raise ValueError("Missing image_base64")
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -445,7 +505,20 @@ def detect_objects_hybrid(body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def measure_frames_optical_flow(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Track 1+ target points across base64 frames or video using Lucas-Kanade optical flow."""
+    """Track one or more target points across frames or video via Lucas-Kanade optical flow.
+
+    Computes calibrated displacement (`dx`, `dy`, Euclidean distance) and
+    instantaneous speed per target point across consecutive frames.
+
+    Args:
+        body: Request JSON containing `frames_base64` or `video_base64`,
+            `points_px` (`[[x, y], ...]`), and optional `fps`, `max_frames`,
+            `auto_aruco`, or `datum_px`/`datum_real`.
+
+    Returns:
+        Dict with `ok`, `fps`, `frames_processed`, `units`, `scale_units_per_px`,
+        and per-target peak/time-series `targets`.
+    """
     if not HAS_CV2:
         raise RuntimeError("OpenCV is required for /api/vision/measure-frames")
 
@@ -554,7 +627,19 @@ def measure_frames_optical_flow(body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def reconstruct_visual_hull(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Intersect two calibrated orthographic silhouettes (XY side + XZ top) into a 3D mesh."""
+    """Intersect two calibrated orthographic silhouettes (XY side + XZ top) into a 3D mesh.
+
+    Extrudes both 2D polygons along their orthogonal axes with 20% padding and
+    intersects them using `trimesh`'s `manifold` boolean backend.
+
+    Args:
+        body: Request JSON with `xy_contour`, `xz_contour`, and optional
+            `include_stl` (default `True`).
+
+    Returns:
+        Dict with `ok`, `watertight`, `vertex_count`, `face_count`, `bounds`,
+        `vertices`, `faces`, and optional base64 `stl_base64`.
+    """
     if not HAS_TRIMESH:
         return {"ok": False, "error": "trimesh is required for /api/vision/visual-hull"}
     xy = body.get("xy_contour")
@@ -569,6 +654,7 @@ def reconstruct_visual_hull(body: Dict[str, Any]) -> Dict[str, Any]:
     span_z = max(abs(max(zs) - min(zs)), 1.0) * 1.2
     span_y = max(abs(max(ys) - min(ys)), 1.0) * 1.2
 
+    # buffer(0) repairs minor self-intersections before extrusion.
     poly_xy = Polygon(xy).buffer(0)
     poly_xz = Polygon(xz).buffer(0)
     if poly_xy.is_empty or poly_xz.is_empty:

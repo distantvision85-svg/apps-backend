@@ -1,3 +1,10 @@
+"""Generator and audit verifier for Gun-Smith Studio RAG stock benchmarks.
+
+Constructs 18 calibrated reference specifications spanning `vintage`,
+`traditional`, and `modern` stock categories, validates every benchmark with
+`audit_and_repair(..., auto_repair=False)`, and writes `data/stock_benchmarks.json`.
+"""
+
 import json
 from pathlib import Path
 from stock_audit import audit_and_repair
@@ -6,10 +13,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _st(names_xyw):
+    """Expand `(name, x, top_y, bottom_y, width, z_offset, flat_cheek_h)` tuples into station dicts."""
     return [{"name": n, "x_in": x, "top_y_in": yt, "bottom_y_in": yb, "width_in": w, "z_offset_in": z, "flat_cheek_height_in": fh} for n, x, yt, yb, w, z, fh in names_xyw]
 
 
 def _vintage(id_, label, style, ref, constr, grip, butt, lop, dc, dh, hg, bands, fg, rod, nose):
+    """Build a `vintage` (organic B-Rep, iron-sight) stock benchmark spec."""
     return {
         "id": id_, "label": label, "category": "vintage", "engine": "organic_brep", "style_id": style, "ref_image": ref,
         "construction": constr, "material": "walnut", "sight_plane": "iron_sights", "grip_style": grip, "buttplate_style": butt,
@@ -21,6 +30,7 @@ def _vintage(id_, label, style, ref, constr, grip, butt, lop, dc, dh, hg, bands,
 
 
 def _trad(id_, label, style, ref, mat, lop, dc, dh, cast, cheek, proj, undercut, rake, tip, core=False):
+    """Build a `traditional` (organic B-Rep, scoped sporter/laminate) stock benchmark spec."""
     return {
         "id": id_, "label": label, "category": "traditional", "engine": "organic_brep", "style_id": style, "ref_image": ref, "material": mat,
         "ergonomics": {"lop_in": lop, "drop_at_comb_in": dc, "drop_at_heel_in": dh, "pitch_deg": 4.0, "cast_off_in": cast, "trigger_reach_in": 3.00, "buttplate_width_in": 1.80},
@@ -32,6 +42,7 @@ def _trad(id_, label, style, ref, mat, lop, dc, dh, cast, cheek, proj, undercut,
 
 
 def _mod(id_, label, style, ref, mat, lop, flen, fw, arca, mlok, nv, fold, bag):
+    """Build a `modern` (prismatic modular CNC chassis) benchmark spec."""
     return {
         "id": id_, "label": label, "category": "modern", "engine": "prismatic_modular", "style_id": style, "ref_image": ref, "material": mat,
         "ergonomics": {"lop_in": lop, "drop_at_comb_in": 0.10, "drop_at_heel_in": 0.25, "pitch_deg": 0.0, "cast_off_in": 0.0, "trigger_reach_in": 2.90, "buttplate_width_in": 1.95},

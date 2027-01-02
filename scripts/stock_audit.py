@@ -1,3 +1,13 @@
+"""Deterministic CAD & gunsmithing rule auditor and auto-repair engine.
+
+Enforces category-specific structural and CNC manufacturability invariants
+across `vintage`, `traditional`, and `modern` stock specifications:
+- Minimum receiver sidewall and forend wall thicknesses.
+- Free-float / barrel-channel clearance bounds.
+- Trigger reach ergonomics and elliptical wrist cross-sectional area.
+- Vintage handguard seam gap and modern CNC endmill corner radius minimums.
+"""
+
 import copy
 import json
 import math
@@ -30,11 +40,27 @@ CATEGORY_RULES = {
 
 
 def _clamp(val, lo, hi):
+    """Clamp numeric `val` to the inclusive range `[lo, hi]`."""
     return max(lo, min(hi, val))
 
 
 def audit_and_repair(spec: dict, action_datums: dict | None = None, auto_repair: bool = True) -> dict:
-    """Validate and optionally auto-repair deterministic CAD & gunsmithing rules."""
+    """Validate and optionally auto-repair deterministic CAD & gunsmithing rules.
+
+    Operates on a deep copy of `spec` so caller state is never mutated in place.
+
+    Args:
+        spec: Stock specification dict containing `category`, `action_offsets`,
+            `ergonomics`, and category-specific `stations` or `modules`.
+        action_datums: Optional action measurements (e.g., `receiver_width_in`)
+            used to verify receiver cheek widths.
+        auto_repair: When `True`, clamps/widens violating dimensions and logs
+            each change in `repairs`; when `False`, records them in `errors`.
+
+    Returns:
+        Dict with `ok` (bool), `errors` (list[str]), `repairs` (list[str]),
+        and the validated/repaired `spec`.
+    """
     action_datums = action_datums or {}
     repaired = copy.deepcopy(spec)
     category = repaired.get("category")
@@ -93,6 +119,7 @@ def audit_and_repair(spec: dict, action_datums: dict | None = None, auto_repair:
         if wrist:
             w = float(wrist["width_in"])
             h = abs(float(wrist["top_y_in"]) - float(wrist["bottom_y_in"]))
+            # Approximate wrist cross-section as an ellipse (pi * a * b) for recoil strength check.
             area = math.pi * (w / 2.0) * (h / 2.0)
             if area < rules["min_wrist_area_sq_in"]:
                 scale = math.sqrt(rules["min_wrist_area_sq_in"] / max(area, 0.1))
@@ -140,6 +167,7 @@ def audit_and_repair(spec: dict, action_datums: dict | None = None, auto_repair:
 
 
 def _self_test():
+    """Run offline verification against `stock_grammar_schema.json` and `stock_benchmarks.json`."""
     root = Path(__file__).resolve().parent.parent
     schema = json.loads((root / "data" / "stock_grammar_schema.json").read_text())
     benchmarks = json.loads((root / "data" / "stock_benchmarks.json").read_text())

@@ -1,3 +1,11 @@
+"""AI Memory Web App bridge and TTL-cached context injector.
+
+Forwards authenticated requests under `/api/memory/*` to the configured AI
+Memory Apps Script web app (`AI_MEMORY_URL` + `AI_MEMORY_TOKEN`) and builds
+compact system-instruction prefixes for `/api/ai/generate` when `useMemory`
+is enabled.
+"""
+
 import datetime
 import json
 import os
@@ -13,12 +21,25 @@ CACHE_TTL_SEC = 300
 
 
 def _get_memory_config():
+    """Return `(AI_MEMORY_URL, AI_MEMORY_TOKEN)` stripped from environment variables."""
     url = os.environ.get("AI_MEMORY_URL", "").strip()
     token = os.environ.get("AI_MEMORY_TOKEN", "").strip()
     return url, token
 
 
 def call_memory_app(payload: dict, timeout: int = 35) -> dict:
+    """POST a JSON action payload to the AI Memory Apps Script endpoint.
+
+    Injects `AI_MEMORY_TOKEN` into a copy of `payload` so callers never handle
+    the shared secret directly.
+
+    Args:
+        payload: Action dictionary (must include `"action"`).
+        timeout: HTTP timeout in seconds.
+
+    Returns:
+        Parsed JSON response dict, or `{"ok": False, "error": ...}` on failure.
+    """
     url, token = _get_memory_config()
     if not url or not token:
         return {
@@ -46,6 +67,19 @@ def call_memory_app(payload: dict, timeout: int = 35) -> dict:
 
 
 def get_app_memory_context(app_id: str, query: str = "", force_refresh: bool = False) -> dict:
+    """Retrieve learned preferences and top semantic matches for `app_id`.
+
+    Caches results per `(app_id, query[:80])` for `CACHE_TTL_SEC` seconds to
+    avoid redundant Apps Script round-trips on bursty AI calls.
+
+    Args:
+        app_id: Logical frontend app identifier (defaults to `"global"`).
+        query: Optional search query to bias semantic retrieval.
+        force_refresh: When `True`, bypasses the in-memory TTL cache.
+
+    Returns:
+        Dict with `ok`, `appId`, `prefs`, and `matches`.
+    """
     app_id = (app_id or "global").strip().lower()
     cache_key = f"{app_id}::{(query or '').strip().lower()[:80]}"
     now = time.time()
@@ -81,6 +115,18 @@ def get_app_memory_context(app_id: str, query: str = "", force_refresh: bool = F
 
 
 def build_memory_system_prefix(app_id: str, prompt: str = "") -> str:
+    """Format cached AI Memory preferences and snippets as a system-prompt prefix.
+
+    Returns an empty string when AI Memory is unconfigured, `app_id` is blank,
+    or no relevant preferences/matches are found.
+
+    Args:
+        app_id: Logical frontend app identifier.
+        prompt: User prompt text (first 160 chars used for semantic lookup).
+
+    Returns:
+        Prompt prefix string ending with a blank line, or `""`.
+    """
     url, token = _get_memory_config()
     if not url or not token or not app_id:
         return ""
@@ -100,6 +146,7 @@ def build_memory_system_prefix(app_id: str, prompt: str = "") -> str:
 
 
 def handle_memory_get(handler, path: str, query_str: str):
+    """Handle authenticated `GET /api/memory/ping` and `GET /api/memory/context`."""
     qs = urllib.parse.parse_qs(query_str or "")
     if path == "/api/memory/ping":
         res = call_memory_app({"action": "ping"})
@@ -116,6 +163,7 @@ def handle_memory_get(handler, path: str, query_str: str):
 
 
 def handle_memory_post(handler, path: str, body: dict):
+    """Handle authenticated `POST /api/memory/dispatch` and `POST /api/memory/log`."""
     if path == "/api/memory/dispatch":
         action = str(body.get("action") or "").strip()
         if not action:

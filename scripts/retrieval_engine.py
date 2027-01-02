@@ -37,6 +37,7 @@ _STOP_WORDS = frozenset({
 })
 
 _MODEL_LOCK = threading.Lock()
+# Avoid hammering disk/network on every request if ONNX model initialization fails.
 _INIT_RETRY_COOLDOWN_SEC = 300.0
 _EMBEDDER: Any = None
 _EMBEDDER_LAST_FAIL_TS: float = 0.0
@@ -48,6 +49,7 @@ _RERANKER_ERROR: Optional[str] = None
 
 
 def _has_fastembed() -> bool:
+    """Return `True` if `fastembed` is importable in the current environment."""
     try:
         import fastembed  # noqa: F401
         return True
@@ -56,10 +58,20 @@ def _has_fastembed() -> bool:
 
 
 def _get_cache_dir() -> str:
+    """Return the configured FastEmbed ONNX cache directory (baked in Docker image)."""
     return os.environ.get("FASTEMBED_CACHE_PATH", "/tmp/fastembed_cache")
 
 
 def _get_embedder():
+    """Lazily initialize the singleton FastEmbed `TextEmbedding` model with retry cooldown.
+
+    Uses double-checked locking around `_MODEL_LOCK` and records failure
+    timestamps so callers fall back to hashed vectors for `_INIT_RETRY_COOLDOWN_SEC`
+    instead of stalling every request.
+
+    Returns:
+        Loaded `TextEmbedding` instance, or `None` if unavailable/in cooldown.
+    """
     global _EMBEDDER, _EMBEDDER_LAST_FAIL_TS, _EMBEDDER_ERROR
     if _EMBEDDER is not None:
         return _EMBEDDER
@@ -86,6 +98,11 @@ def _get_embedder():
 
 
 def _get_reranker():
+    """Lazily initialize the singleton FastEmbed `TextCrossEncoder` with retry cooldown.
+
+    Returns:
+        Loaded `TextCrossEncoder` instance, or `None` if unavailable/in cooldown.
+    """
     global _RERANKER, _RERANKER_LAST_FAIL_TS, _RERANKER_ERROR
     if _RERANKER is not None:
         return _RERANKER
@@ -112,6 +129,7 @@ def _get_reranker():
 
 
 def get_retrieval_capabilities() -> Dict[str, Any]:
+    """Report FastEmbed availability, cache status, and active model slugs for `/api/health`."""
     fe_installed = _has_fastembed()
     cache_dir = _get_cache_dir()
     cache_populated = False
@@ -140,11 +158,24 @@ def get_retrieval_capabilities() -> Dict[str, Any]:
 
 
 def _tokenize(text: str) -> List[str]:
+    """Lowercase and extract alphanumeric/dotted/hyphenated tokens, dropping stop words."""
     tokens = _TOKEN_RE.findall(str(text or "").lower())
     return [t for t in tokens if len(t) >= 2 and t not in _STOP_WORDS]
 
 
 def _hash_embed_one(text: str, dim: int = FALLBACK_DIM) -> List[float]:
+    """Compute a deterministic L2-normalized signed-hash fallback vector via BLAKE2b.
+
+    Uses the same 384-dim shape as `BAAI/bge-small-en-v1.5` so downstream
+    cosine-similarity storage stays dimensionally compatible even without ONNX.
+
+    Args:
+        text: Input string (clamped to `MAX_TEXT_CHARS`).
+        dim: Output vector dimension (default 384).
+
+    Returns:
+        List of `dim` floats rounded to 5 decimal places.
+    """
     vec = np.zeros(dim, dtype=np.float32)
     clean = str(text or "").lower()[:MAX_TEXT_CHARS]
     tokens = _tokenize(clean)
@@ -173,6 +204,11 @@ def _hash_embed_one(text: str, dim: int = FALLBACK_DIM) -> List[float]:
 
 
 def _encode_texts(texts: List[str]) -> Tuple[List[List[float]], str, str]:
+    """Encode a list of strings via FastEmbed, falling back to `_hash_embed_one`.
+
+    Returns:
+        Tuple `(vectors, engine_name, model_name)`.
+    """
     global _EMBEDDER_ERROR
     clean_texts = [str(t or "")[:MAX_TEXT_CHARS] for t in texts]
     embedder = _get_embedder()
@@ -188,7 +224,15 @@ def _encode_texts(texts: List[str]) -> Tuple[List[List[float]], str, str]:
 
 
 def embed_texts(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Handle POST /api/retrieval/embed for single `text` or batch `texts`."""
+    """Handle `POST /api/retrieval/embed` for single `text` or batch `texts` (<= 128).
+
+    Args:
+        body: Request JSON containing either `text` (str) or `texts` (list[str]).
+
+    Returns:
+        Response dictionary with `ok`, `engine`, `model`, `dim`, and
+        `embedding` (single) or `embeddings` + `count` (batch).
+    """
     if not isinstance(body, dict):
         return {"ok": False, "error": "JSON object body is required."}
 
@@ -225,6 +269,7 @@ def embed_texts(body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    """Return cosine similarity between two equal-length 1-D arrays, or `0.0` on mismatch/zero."""
     if a.size == 0 or b.size == 0 or a.size != b.size:
         return 0.0
     na = float(np.linalg.norm(a))
@@ -235,6 +280,7 @@ def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def _bm25_scores(query_tokens: List[str], docs_tokens: List[List[str]], k1: float = 1.5, b: float = 0.75) -> List[float]:
+    """Compute Okapi BM25 relevance scores for `query_tokens` across tokenized documents."""
     n_docs = len(docs_tokens)
     if n_docs == 0 or not query_tokens:
         return [0.0] * n_docs
@@ -270,7 +316,21 @@ def _bm25_scores(query_tokens: List[str], docs_tokens: List[List[str]], k1: floa
 
 
 def hybrid_search(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Handle POST /api/retrieval/search (Dense + Okapi BM25 + RRF + optional rerank)."""
+    """Handle `POST /api/retrieval/search` (Dense + Okapi BM25 + RRF + optional rerank).
+
+    Fuses pre-computed item embeddings (when dimensionally compatible with the
+    query vector) and BM25 lexical scores via Reciprocal Rank Fusion (`k=60`),
+    adds a small exact-substring bonus, and optionally reranks the top candidate
+    pool with a FastEmbed cross-encoder normalized through a clamped sigmoid.
+
+    Args:
+        body: Request JSON with `query`, `items`, and optional `topK`,
+            `minScore`, and `rerank` flags.
+
+    Returns:
+        Response dictionary with `ok`, `mode`, `engine`, `model`, `reranked`,
+        `count`, and ranked `matches`.
+    """
     if not isinstance(body, dict):
         return {"ok": False, "error": "JSON object body is required."}
 

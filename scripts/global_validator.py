@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""
-Gun-Smith Studio Global Assembly Validator, Footprint Propagator & Cloud Sync Worker (v70)
-- Sweeps all models & contours in parallel (ProcessPoolExecutor) checking:
-    1. Contour vertex count (>= 6)
-    2. Minimum stock sidewall clearance (>= 0.20")
-    3. Shared-origin alignment sanity (X=0 breech face, Y=0 bore CL, Z=0 symmetry)
-    4. 3-axis CNC bed envelope (46" x 35" x 8")
-- Resolves 3-tier component inheritance locally (model -> footprint -> action family -> baseline).
-- Optional `--sync-url <apps_script_url> --watch` closed-loop worker polling Apps Script queue.
+"""Gun-Smith Studio Global Assembly Validator, Footprint Propagator & Cloud Sync Worker.
+
+- Sweeps all catalog models and contours in parallel (`ProcessPoolExecutor`) checking:
+    1. Contour vertex count (`>= 6`).
+    2. Minimum stock sidewall clearance (`>= 0.20"` by default).
+    3. Shared-origin alignment sanity (`X=0` breech face, `Y=0` bore CL, `Z=0` symmetry).
+    4. 3-axis CNC bed envelope (`46" x 35" x 8"`).
+- Resolves 3-tier component inheritance locally (`model -> footprint -> action family -> baseline`).
+- Optional `--sync-url <apps_script_url> --watch` closed-loop worker polling an Apps Script queue.
 """
 
 import argparse
@@ -22,7 +22,15 @@ CNC_BED_IN = (46.0, 35.0, 8.0)
 
 
 def _validate_single_model(task: dict) -> dict:
-    """Picklable worker validating one firearm model and all of its contours."""
+    """Validate one firearm model and all of its traced contours (picklable worker).
+
+    Args:
+        task: Dict with `model`, `contours`, and `min_sidewall` (inches).
+
+    Returns:
+        Per-model validation record with `status` (`pass`/`warn`/`fail`),
+        `min_sidewall_in`, `issues`, and `warnings`.
+    """
     model = task["model"]
     contours = task["contours"]
     min_sidewall = float(task["min_sidewall"])
@@ -78,6 +86,7 @@ def _validate_single_model(task: dict) -> dict:
 
 
 def _load_json(path: Path, default):
+    """Load JSON from `path`, returning `default` if the file does not exist."""
     if not path.exists():
         return default
     with open(path, "r", encoding="utf-8") as f:
@@ -89,6 +98,19 @@ def run_global_validation(
     min_sidewall: float = 0.20,
     max_workers: int = 4,
 ) -> dict:
+    """Validate all models under `data_dir` and persist `validation_report.json`.
+
+    Falls back to sequential execution when fewer than 16 models are queued to
+    avoid process-spawn overhead.
+
+    Args:
+        data_dir: Directory containing catalog JSONs and `part_contours.json`.
+        min_sidewall: Minimum acceptable stock sidewall thickness in inches.
+        max_workers: Maximum worker processes for parallel validation.
+
+    Returns:
+        Summary report dictionary including `summary`, `results`, and `report_path`.
+    """
     base = Path(data_dir)
     db = _load_json(base / "data/index.json", {"encyclopedia_entries": []})
     entries = list(db.get("encyclopedia_entries", []))
@@ -145,7 +167,18 @@ def propagate_footprint_local(
     footprint_id: str,
     source_model_id: Optional[str] = None,
 ) -> dict:
-    """Promote source model contours to footprint:<id>:<partNo> and tag sibling models."""
+    """Promote source model contours to `footprint:<id>:<partNo>` and tag sibling models.
+
+    Preserves `verified_traced` status on siblings that already have direct traces.
+
+    Args:
+        data_dir: Directory containing catalog index and `part_contours.json`.
+        footprint_id: Shared action footprint identifier.
+        source_model_id: Optional source model whose contours become footprint templates.
+
+    Returns:
+        Dict summarizing promoted template count and updated sibling model IDs.
+    """
     base = Path(data_dir)
     db_path = base / "data/index.json"
     contours_path = base / "part_contours.json"
@@ -189,7 +222,7 @@ def propagate_footprint_local(
 
 
 def poll_apps_script_queue(sync_url: str, data_dir: str, interval_sec: int = 60, once: bool = False):
-    """Closed-loop poller: fetches pending jobs from Apps Script, validates locally, posts status back."""
+    """Poll an Apps Script job queue, run local validation, and POST status updates back."""
     while True:
         try:
             req = urllib.request.Request(f"{sync_url}?action=getPendingJobs&limit=25")
@@ -225,6 +258,7 @@ def poll_apps_script_queue(sync_url: str, data_dir: str, interval_sec: int = 60,
 
 
 def main():
+    """CLI entry point for standalone validation or Apps Script queue syncing."""
     ap = argparse.ArgumentParser(description="Gun-Smith Studio Global Validator & Cloud Sync Worker")
     ap.add_argument("--data-dir", default="data")
     ap.add_argument("--min-sidewall", type=float, default=0.20)

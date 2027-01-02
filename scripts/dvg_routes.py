@@ -1,3 +1,14 @@
+"""Distant-Vision Global (DVG) OSINT proxy and Gemini intelligence routes.
+
+Provides:
+- Thread-safe, rate-limit-aware cached GET proxies under `/api/dvg/proxy/*`
+  (Celestrak TLEs, OpenSky flights, RainViewer radar, GDELT GeoJSON, and
+  OpenAQ v3 / Open-Meteo air quality) with static fallbacks so upstream
+  throttling never breaks the frontend map.
+- Authenticated Gemini POST endpoints under `/api/dvg/gemini/*` for regional
+  threat assessments, public webcam discovery, and SSE multi-agent global scans.
+"""
+
 import json
 import os
 import re
@@ -35,7 +46,21 @@ OPENSKY_FALLBACK = {
 
 
 class ProxyCache:
+    """In-memory single-flight cache with rate-limit backoff and stale fallback.
+
+    Uses a non-blocking lock so concurrent callers receive stale-or-fallback
+    data immediately instead of queueing behind a slow upstream request.
+    """
+
     def __init__(self, name: str, ttl: float, min_interval: float, fallback=None):
+        """Configure cache timing and fallback payload.
+
+        Args:
+            name: Human-readable upstream provider name.
+            ttl: Seconds a cached response remains fresh.
+            min_interval: Minimum seconds between upstream fetch attempts.
+            fallback: Static payload returned when no cached value exists and fetch fails.
+        """
         self.name = name
         self.ttl = ttl
         self.min_interval = min_interval
@@ -46,6 +71,14 @@ class ProxyCache:
         self.lock = threading.Lock()
 
     def get(self, fetch_fn):
+        """Return fresh cached data or invoke `fetch_fn` with HTTP 429 penalty backoff.
+
+        Args:
+            fetch_fn: Zero-argument callable returning parsed upstream data.
+
+        Returns:
+            Freshly fetched data, stale cached data, or `self.fallback`.
+        """
         now = time.time()
         if self.cache is not None and (now - self.last_fetch < self.ttl):
             return self.cache
@@ -60,6 +93,7 @@ class ProxyCache:
             self.penalty_until = 0.0
             return data
         except urllib.error.HTTPError as e:
+            # Back off 1 hour on HTTP 429 rate-limits, 2 minutes on other upstream HTTP errors.
             self.penalty_until = time.time() + (3600 if e.code == 429 else 120)
             return self.cache if self.cache is not None else self.fallback
         except Exception:
@@ -96,6 +130,15 @@ OPENAQ_FALLBACK = {
 
 
 def _fetch_openaq():
+    """Fetch global PM2.5 air quality via OpenAQ v3, falling back to Open-Meteo.
+
+    Uses OpenAQ v3 when `OPENAQ_API_KEY` is configured; otherwise queries
+    Open-Meteo's keyless air-quality API for `_AQI_CITIES` and normalizes the
+    output into the OpenAQ `results` schema expected by the frontend.
+
+    Returns:
+        Dictionary with a `results` list of station PM2.5 measurements.
+    """
     api_key = os.environ.get("OPENAQ_API_KEY", "").strip()
     if api_key:
         req = urllib.request.Request(
@@ -140,12 +183,20 @@ _openaq_cache = ProxyCache("OpenAQ", 1800, 300, OPENAQ_FALLBACK)
 
 
 def _http_get(url: str, timeout: int = 20) -> str:
+    """Perform a GET request with a browser User-Agent and decode UTF-8 text."""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json, text/plain, */*"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", errors="replace")
 
 
 def _fetch_gdelt():
+    """Query GDELT GeoJSON with progressively broader queries on non-429 failures.
+
+    Raises:
+        urllib.error.HTTPError: Immediately re-raised on HTTP 429 so `ProxyCache`
+            applies the full rate-limit penalty instead of hammering GDELT.
+        RuntimeError: If all fallback queries fail.
+    """
     last_err = None
     for q in ("(tone>5 OR tone<-5)", "tone<-5", "worldnews"):
         url = f"https://api.gdeltproject.org/api/v2/doc/doc?query={urllib.parse.quote(q)}&mode=geoloc&format=geojson&maxrecords=75"
@@ -164,6 +215,7 @@ def _fetch_gdelt():
 
 
 def _send_text(handler, text: str, status: int = 200):
+    """Write a plain-text UTF-8 HTTP response via `handler`."""
     raw = text.encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -173,8 +225,16 @@ def _send_text(handler, text: str, status: int = 200):
 
 
 def handle_dvg_get(handler, path: str, query_str: str):
+    """Handle public `GET /api/dvg/proxy/*` geospatial and telemetry feed requests.
+
+    Args:
+        handler: Active `StudioHandler` instance.
+        path: Request URL path.
+        query_str: Raw query string (used by Celestrak `GROUP`/`FORMAT`).
+    """
     qs = urllib.parse.parse_qs(query_str or "")
     if path == "/api/dvg/proxy/celestrak":
+        # Strip unexpected characters before interpolating into the upstream Celestrak URL.
         group = re.sub(r"[^a-zA-Z0-9_-]", "", (qs.get("GROUP") or ["visual"])[0]) or "visual"
         fmt = re.sub(r"[^a-zA-Z0-9_-]", "", (qs.get("FORMAT") or ["tle"])[0]) or "tle"
         url = f"https://celestrak.org/NORAD/elements/gp.php?GROUP={group}&FORMAT={fmt}"
@@ -201,6 +261,21 @@ def handle_dvg_get(handler, path: str, query_str: str):
 
 
 def _call_gemini_json(model: str, prompt: str, system_instruction: str = "", use_search: bool = False):
+    """Invoke Gemini `generateContent` expecting JSON output, stripping any code fences.
+
+    Args:
+        model: Gemini model slug (e.g., `gemini-2.5-flash`).
+        prompt: User prompt text.
+        system_instruction: Optional system-level schema/role instruction.
+        use_search: When `True`, enables Google Search grounding tool.
+
+    Returns:
+        Parsed JSON object or array from the model response.
+
+    Raises:
+        RuntimeError: If `GEMINI_API_KEY` is not set.
+        urllib.error.HTTPError: On non-2xx responses from the Gemini API.
+    """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY not configured on Cloud Run")
@@ -223,12 +298,24 @@ def _call_gemini_json(model: str, prompt: str, system_instruction: str = "", use
         g_res = json.loads(r.read().decode("utf-8"))
     parts = ((g_res.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
     txt = "".join(p.get("text", "") for p in parts).strip()
+    # Defensive strip in case the model wraps JSON in markdown fences despite responseMimeType.
     txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.I)
     txt = re.sub(r"\s*```$", "", txt).strip()
     return json.loads(txt or "{}")
 
 
 def handle_dvg_post(handler, path: str, body: dict):
+    """Handle authenticated `POST /api/dvg/gemini/*` intelligence routes.
+
+    Supports regional early-warning analysis (`analyze-region`), live camera
+    discovery (`discover-cameras`), and SSE-streamed global event scans
+    (`global-scan`).
+
+    Args:
+        handler: Active `StudioHandler` instance.
+        path: Request URL path.
+        body: Parsed JSON request body.
+    """
     if path == "/api/dvg/gemini/analyze-region":
         country = str(body.get("countryName") or "").strip()
         if not country or len(country) > 200:

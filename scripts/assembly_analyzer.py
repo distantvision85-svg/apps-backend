@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""
-Gun-Smith Studio v85 — Server-Side Constraint-Driven Assembly & Fitment Analyzer
-Evaluates kinematic joint chains, bolt stroke containment, magazine/lug separation,
-and stock-to-steel sidewall/belly clearances for any firearm model + parameters.
+"""Gun-Smith Studio Server-Side Constraint-Driven Assembly & Fitment Analyzer.
+
+Evaluates kinematic joint chains, bolt stroke containment, magazine/lug
+separation, and stock-to-steel sidewall and forend clearances for a firearm
+model and live alignment parameters.
 """
 
 import json
@@ -11,6 +12,18 @@ from pathlib import Path
 
 
 def analyze_assembly(model: dict, params: dict = None, steel_offset: dict = None) -> dict:
+    """Evaluate receiver/forend wall clearances and kinematic chain metadata.
+
+    Args:
+        model: Firearm model metadata dict (dimensions in inches).
+        params: Optional parametric stock sliders (`receiverStockWidth`,
+            `freeFloat`, `forendWidth`).
+        steel_offset: Optional steel-to-stock alignment offset dict (`z`, `stockZ`).
+
+    Returns:
+        Dict with `model_id`, `action_family`, `overall` (`pass`/`warn`/`fail`),
+        and per-check status entries in `checks`.
+    """
     params = params or {}
     steel_offset = steel_offset or {}
     mid = model.get("id", "unknown")

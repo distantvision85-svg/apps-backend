@@ -1,3 +1,8 @@
+# CI/CD pipeline for apps-backend (Cloud Run, us-west1).
+# Runs Python 3.11 syntax checks and unit tests before deploying via Workload Identity Federation.
+# Required repo secrets: AI_MEMORY_URL, AI_MEMORY_TOKEN.
+# Required Secret Manager secrets in GCP project `gun-smith-studio`:
+#   gss-auth-pass, gss-api-token, gemini-api-key.
 name: Deploy Apps Backend (Cloud Run)
 
 on:

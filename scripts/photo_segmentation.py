@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""
-Gun-Smith Studio Photo Segmentation & Depth Relief Pipeline (v70)
-Automatic backend cascade:
-  1. SAM 2 (Segment Anything Model 2)  -> when `sam2` + checkpoint are available
-  2. BiRefNet via `rembg` (ONNX)       -> zero-threshold matting for wood & blued steel
-  3. OpenCV CLAHE + GrabCut + Contours -> zero-ML fallback
-Optional: Depth Anything V2 surface-relief profile sampling for cheekpiece/stock lofting.
+"""Gun-Smith Studio Photo Segmentation & Depth Relief Pipeline.
+
+Automatic segmentation backend cascade:
+    1. SAM 2 (`sam2` + `SAM2_CHECKPOINT`) -> highest accuracy foreground matting.
+    2. BiRefNet via `rembg` (ONNX)        -> zero-threshold matting for wood & blued steel.
+    3. OpenCV CLAHE + GrabCut + Contours  -> zero-ML computer-vision fallback.
+    4. PIL grayscale threshold            -> minimal dependency fallback.
+
+Optional: Depth Anything V2 surface-relief profile sampling for cheekpiece and
+stock lofting when `transformers` + `torch` are installed.
 """
 
 import importlib.util
@@ -17,10 +20,12 @@ from PIL import Image
 
 
 def _has_module(name: str) -> bool:
+    """Return `True` if Python module `name` is installed without importing it."""
     return importlib.util.find_spec(name) is not None
 
 
 def get_segmentation_capabilities() -> dict:
+    """Report installed photo-segmentation and depth-estimation backends for `/api/health`."""
     return {
         "sam2": _has_module("sam2"),
         "rembg_birefnet": _has_module("rembg"),
@@ -30,7 +35,7 @@ def get_segmentation_capabilities() -> dict:
 
 
 def _rdp(points: np.ndarray, eps: float) -> np.ndarray:
-    """Ramer-Douglas-Peucker polyline simplification."""
+    """Simplify a 2D polyline using Ramer-Douglas-Peucker within tolerance `eps`."""
     if len(points) < 3:
         return points
     start, end = points[0], points[-1]
@@ -49,6 +54,7 @@ def _rdp(points: np.ndarray, eps: float) -> np.ndarray:
 
 
 def _mask_with_rembg(image_path: str) -> np.ndarray:
+    """Segment foreground via `rembg` (preferring `birefnet-general`, falling back to `u2net`)."""
     from rembg import new_session, remove
 
     with open(image_path, "rb") as f:
@@ -66,7 +72,7 @@ def _mask_with_rembg(image_path: str) -> np.ndarray:
 
 
 def _mask_with_sam2(image_path: str) -> np.ndarray:
-    """Runs SAM 2 automatic center-box foreground prompt when SAM2_CHECKPOINT is set."""
+    """Run SAM 2 with a 4%-inset center-box foreground prompt when `SAM2_CHECKPOINT` is set."""
     import torch
     from sam2.build_sam import build_sam2
     from sam2.sam2_image_predictor import SAM2ImagePredictor
@@ -90,6 +96,7 @@ def _mask_with_sam2(image_path: str) -> np.ndarray:
 
 
 def _mask_with_opencv(image_path: str, threshold: int = 180, invert: bool = False) -> np.ndarray:
+    """Segment foreground using LAB CLAHE contrast enhancement + GrabCut with threshold fallback."""
     import cv2
 
     bgr = cv2.imread(image_path)
@@ -121,11 +128,17 @@ def _mask_with_opencv(image_path: str, threshold: int = 180, invert: bool = Fals
 
 
 def _mask_with_pil_threshold(image_path: str, threshold: int = 180, invert: bool = False) -> np.ndarray:
+    """Generate a binary foreground mask via simple PIL grayscale thresholding."""
     arr = np.array(Image.open(image_path).convert("L"))
     return ((arr > threshold) if invert else (arr < threshold)).astype(np.uint8)
 
 
 def _extract_largest_contour_px(mask: np.ndarray) -> np.ndarray:
+    """Extract the largest external contour in pixel coordinates `(x, y)`.
+
+    Uses OpenCV `findContours` when available, otherwise traces 4-connected
+    boundary pixels via nearest-neighbor chaining in pure NumPy.
+    """
     if _has_module("cv2"):
         import cv2
         contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
@@ -164,7 +177,17 @@ def _extract_largest_contour_px(mask: np.ndarray) -> np.ndarray:
 
 
 def extract_relief_profile(image_path: str, mask: np.ndarray, stations: int = 12) -> Optional[List[dict]]:
-    """Optional Depth Anything V2 relative thickness sampling along the X axis."""
+    """Sample normalized relative surface relief along X using Depth Anything V2.
+
+    Args:
+        image_path: Path to the source RGB image.
+        mask: Binary foreground mask (`1` = part).
+        stations: Number of evenly spaced X sample columns.
+
+    Returns:
+        List of `{"u": float, "relative_relief": float}` samples, or `None` if
+        depth estimation dependencies are unavailable or inference fails.
+    """
     if not (_has_module("transformers") and _has_module("torch")):
         return None
     try:
@@ -206,7 +229,27 @@ def trace_photo_contour(
     invert: bool = False,
     extract_depth: bool = False,
 ) -> dict:
-    """Segment foreground component, extract calibrated contour, and optionally sample depth relief."""
+    """Segment a foreground component, calibrate its contour, and optionally sample depth relief.
+
+    Args:
+        image_path: Local path to the image file.
+        datum_px: Pixel length corresponding to `datum_real`.
+        datum_real: Physical length in real-world units (typically inches).
+        origin_px: `(x, y)` pixel coordinates of the CAD origin.
+        plane: Target CAD plane (`"xy"` -> `outer_contour`, `"xz"` -> `top_contour`).
+        backend: `"auto"` or explicit backend (`"sam2"`, `"rembg"`, `"opencv"`, `"pil"`).
+        simplify: Ramer-Douglas-Peucker tolerance in real-world units.
+        threshold: Grayscale threshold for OpenCV/PIL fallback masking.
+        invert: Invert foreground polarity for light objects on dark backgrounds.
+        extract_depth: When `True`, attach Depth Anything V2 relief samples.
+
+    Returns:
+        Dict with `backend`, `plane`, `scale_unit_per_px`, `point_count`,
+        contour coordinates (`outer_contour` or `top_contour`), and optional `relief_profile`.
+
+    Raises:
+        ValueError: If fewer than 3 contour points are detected.
+    """
     used_backend = backend
     mask = None
 

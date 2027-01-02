@@ -1,3 +1,10 @@
+"""RAG benchmark selector and schema-grounded prompt builder for AI Stock Designer.
+
+Used by `POST /api/stock/design` to classify a natural-language stock request
+into `vintage`, `traditional`, or `modern`, select matching reference
+benchmarks, and assemble a strict JSON-schema prompt for Gemini.
+"""
+
 import json
 import re
 from pathlib import Path
@@ -9,6 +16,11 @@ _VINTAGE_KW = ("vintage", "milsurp", "military", "m95", "mauser", "98k", "k98", 
 
 
 def infer_stock_category(prompt: str = "", requested: str | None = None) -> str:
+    """Resolve the target stock category (`vintage`, `traditional`, or `modern`).
+
+    Honors an explicit valid `requested` category first, then falls back to
+    keyword matching on `prompt`, defaulting to `"traditional"`.
+    """
     if requested and str(requested).strip().lower() in CATEGORY_RULES:
         return str(requested).strip().lower()
     low = (prompt or "").lower()
@@ -20,6 +32,10 @@ def infer_stock_category(prompt: str = "", requested: str | None = None) -> str:
 
 
 def select_benchmarks(category: str, prompt: str = "", limit: int = 3) -> list[dict]:
+    """Select up to `limit` reference benchmarks from `data/stock_benchmarks.json`.
+
+    Filters by `category` and ranks candidates by token overlap with `prompt`.
+    """
     p = DATA_DIR / "stock_benchmarks.json"
     if not p.exists():
         return []
@@ -31,6 +47,17 @@ def select_benchmarks(category: str, prompt: str = "", limit: int = 3) -> list[d
 
 
 def build_stock_design_prompt(prompt: str, category: str, action_datums: dict | None = None, benchmarks: list[dict] | None = None) -> tuple[str, str]:
+    """Build `(system_instruction, user_prompt)` grounded in the category JSON schema.
+
+    Args:
+        prompt: User's natural-language stock design request.
+        category: Target category (`"vintage"`, `"traditional"`, or `"modern"`).
+        action_datums: Optional firearm action measurements to constrain inletting.
+        benchmarks: Optional pre-selected benchmark list (auto-selected if omitted).
+
+    Returns:
+        Tuple `(system_instruction, user_prompt)` ready for Gemini `generateContent`.
+    """
     action_datums = action_datums or {}
     benchmarks = benchmarks if benchmarks is not None else select_benchmarks(category, prompt)
     sp = DATA_DIR / "stock_grammar_schema.json"

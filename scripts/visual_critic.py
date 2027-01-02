@@ -1,3 +1,11 @@
+"""Visual critique and bounded parametric refinement for compiled stock meshes.
+
+Renders a lightweight CPU-only 2x2 orthographic + 3/4 isometric point-cloud
+sheet of a compiled STL mesh (`render_4view_sheet`), submits it to Gemini
+Vision for stockmaking rubric scoring (`critique_and_refine`), clamps suggested
+ergonomic/sidewall deltas, and re-runs deterministic `audit_and_repair`.
+"""
+
 import base64
 import io
 import json
@@ -8,7 +16,17 @@ from stock_audit import audit_and_repair
 
 
 def render_4view_sheet(mesh_path: str) -> bytes:
-    """Render lightweight 2x2 orthographic wireframe/silhouette sheet with 1in datum grid."""
+    """Render a 960x640 2x2 orthographic + 3/4 isometric sheet with a 1-inch datum grid.
+
+    Uses PIL point-plotting directly on decimated mesh vertices so rendering
+    works reliably on headless Cloud Run containers without OpenGL/EGL.
+
+    Args:
+        mesh_path: Path to a compiled `.stl` mesh (millimeters).
+
+    Returns:
+        PNG-encoded bytes of the 4-view inspection sheet.
+    """
     import trimesh
     from PIL import Image, ImageDraw
 
@@ -44,6 +62,21 @@ def render_4view_sheet(mesh_path: str) -> bytes:
 
 
 def critique_and_refine(spec: dict, action_datums: dict, mesh_path: str, model: str = "gemini-3.5-flash-lite") -> dict:
+    """Critique a compiled stock mesh via Gemini Vision and apply clamped parameter deltas.
+
+    Clamps ergonomic deltas to `[-0.25, 0.25]` in and `sidewall_margin_in`
+    deltas to `[-0.08, 0.08]` in before re-validating with `audit_and_repair`.
+    Falls back to the first available Flash model if `model` returns HTTP 404.
+
+    Args:
+        spec: Stock specification dict to refine.
+        action_datums: Action measurements passed to `audit_and_repair`.
+        mesh_path: Path to the compiled STL mesh.
+        model: Preferred Gemini model slug.
+
+    Returns:
+        Dict with `ok`, `critique`, refined `spec`, and `audit` summary.
+    """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key or not Path(mesh_path).exists():
         return {"ok": False, "error": "Missing GEMINI_API_KEY or mesh_path"}

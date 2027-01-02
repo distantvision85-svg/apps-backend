@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
-"""
-Apps Backend — Shared Cloud Run API & AI Proxy (v1.0)
-- Serves ES modules cleanly on Windows/macOS/Linux (including .js, .mjs, .wasm, .glb, .stl).
-- Async worker pool (ProcessPoolExecutor) with job queue & Server-Sent Events (SSE) streaming.
-- Endpoints:
-    GET  /api/health                  -> Installed modeling/CV engine capabilities
-    POST /api/trace                   -> SAM 2 / BiRefNet / OpenCV calibrated contour extraction
-    POST /api/cad/compile             -> build123d B-Rep stock & component compile (STEP/GLB/STL/DXF)
-    POST /api/validate/global         -> Parallel assembly, sidewall & CNC envelope audit
-    POST /api/propagate/footprint     -> 3-tier footprint/family contour propagation
-    POST /api/jobs/submit             -> Queue any batch job asynchronously
-    GET  /api/jobs/<job_id>           -> Poll job state & results
-    GET  /api/jobs/<job_id>/stream    -> SSE real-time progress stream
+"""Apps Backend — Shared Cloud Run API, CAD/CV Engine, and AI Proxy.
+
+Serves static ES modules (with Windows-safe MIME types for `.js`, `.mjs`,
+`.wasm`, `.glb`, and `.stl`) alongside a multi-app JSON/SSE REST API on
+Cloud Run. Long-running CAD, validation, and photo-tracing tasks run in a
+`ProcessPoolExecutor` managed by `JobManager` and stream progress via
+Server-Sent Events (SSE).
+
+Mounted route groups:
+    GET  /api/health                  -> Service version and subsystem capabilities
+    GET  /api/dvg/proxy/*             -> Cached OSINT/geospatial proxies (public)
+    POST /api/dvg/gemini/*            -> Gemini OSINT & SSE global scan routes
+    GET/POST /api/ultra-amp/chat/*    -> Session-token E2EE chat (legacy /api/retro-amp/chat/*)
+    GET  /api/vision/calibration-mat  -> Printable 4-corner ArUco PNG mat (public)
+    POST /api/vision/*                -> Hybrid detect, contour/DXF, optical flow, visual hull
+    GET/POST /api/memory/*            -> AI Memory bridge (context, dispatch, milestone log)
+    POST /api/retrieval/*             -> Local FastEmbed + BM25 + RRF embedding/search
+    POST /api/ai/generate             -> Shared Gemini proxy with 404 model fallback
+    POST /api/cad/*, /api/trace, /api/assembly/analyze, /api/validate/global,
+         /api/propagate/footprint, /api/stock/*, /api/catalog/upsert
+    POST /api/jobs/submit, GET /api/jobs/<id>, GET /api/jobs/<id>/stream
 """
 
 import argparse
@@ -59,7 +67,22 @@ from ultra_amp_chat import get_ultra_amp_chat_capabilities, handle_ultra_amp_cha
 
 
 def _execute_job_worker(job_type: str, payload: dict) -> dict:
-    """Top-level picklable worker entry point for ProcessPoolExecutor."""
+    """Dispatch an asynchronous job inside a `ProcessPoolExecutor` worker.
+
+    Must remain a module-level function so `multiprocessing` can pickle it
+    across spawn/fork worker processes.
+
+    Args:
+        job_type: Job kind (`compile_cad`, `validate_global`,
+            `propagate_footprint`, or `trace_photo`).
+        payload: JSON-serializable arguments for the selected job.
+
+    Returns:
+        Result dictionary produced by the target subsystem.
+
+    Raises:
+        ValueError: If `job_type` is not recognized.
+    """
     if job_type == "compile_cad":
         return compile_recipe(
             payload.get("recipe", {}),
@@ -95,9 +118,18 @@ def _execute_job_worker(job_type: str, payload: dict) -> dict:
 
 
 class JobManager:
-    """Thread-safe async job registry backed by ProcessPoolExecutor."""
+    """Thread-safe async job registry backed by `ProcessPoolExecutor`.
+
+    Maintains in-memory job records with a 30-minute eviction window and fans
+    out state transitions to active SSE subscriber queues.
+    """
 
     def __init__(self, max_workers: int = 4):
+        """Initialize the worker pool and job state lock.
+
+        Args:
+            max_workers: Maximum number of concurrent worker processes (clamped >= 1).
+        """
         self.max_workers = max(1, max_workers)
         self.pool = ProcessPoolExecutor(max_workers=self.max_workers)
         self._lock = threading.Lock()
@@ -105,6 +137,18 @@ class JobManager:
         self._subscribers = {}
 
     def submit(self, job_type: str, payload: dict) -> dict:
+        """Queue a background job and return its initial status record.
+
+        Evicts stale job records older than 30 minutes before inserting the new
+        entry to keep container memory bounded across long-lived instances.
+
+        Args:
+            job_type: Supported worker job identifier.
+            payload: Serializable job payload dictionary.
+
+        Returns:
+            Shallow copy of the newly created job record.
+        """
         job_id = uuid.uuid4().hex[:12]
         record = {
             "id": job_id,
@@ -138,6 +182,7 @@ class JobManager:
         return dict(record)
 
     def _update(self, job_id: str, **fields):
+        """Update a job record under lock and notify SSE subscribers non-blockingly."""
         with self._lock:
             rec = self._jobs.get(job_id)
             if not rec:
@@ -146,6 +191,7 @@ class JobManager:
             rec["updated_at"] = time.time()
             snapshot = dict(rec)
             subs = list(self._subscribers.get(job_id, []))
+        # Push outside the lock so slow or disconnected SSE consumers never stall updates.
         for q in subs:
             try:
                 q.put_nowait(snapshot)
@@ -153,11 +199,23 @@ class JobManager:
                 pass
 
     def get(self, job_id: str):
+        """Return a snapshot dict of `job_id`, or `None` if unknown/evicted."""
         with self._lock:
             rec = self._jobs.get(job_id)
             return dict(rec) if rec else None
 
     def subscribe(self, job_id: str):
+        """Attach a bounded queue to receive SSE updates for `job_id`.
+
+        Immediately seeds the queue with the current job snapshot so clients
+        that connect after completion still receive the terminal event.
+
+        Args:
+            job_id: Target job identifier.
+
+        Returns:
+            A `queue.Queue` yielding job snapshots, or `None` if `job_id` does not exist.
+        """
         q = queue.Queue(maxsize=32)
         with self._lock:
             if job_id not in self._jobs:
@@ -167,12 +225,14 @@ class JobManager:
         return q
 
     def unsubscribe(self, job_id: str, q):
+        """Remove a previously registered subscriber queue for `job_id`."""
         with self._lock:
             subs = self._subscribers.get(job_id, [])
             if q in subs:
                 subs.remove(q)
 
     def shutdown(self):
+        """Stop accepting new jobs and cancel pending futures without blocking."""
         self.pool.shutdown(wait=False, cancel_futures=True)
 
 
@@ -182,6 +242,8 @@ JOB_MANAGER = None
 class StudioHandler(SimpleHTTPRequestHandler):
     """Static ES-module server (Windows-safe MIME types) + JSON/SSE REST API."""
 
+    # Override default MIME map because Windows registries often serve .js as text/plain,
+    # which breaks strict ES module loading in browsers.
     extensions_map = {
         **SimpleHTTPRequestHandler.extensions_map,
         ".js": "application/javascript; charset=utf-8",
@@ -205,9 +267,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
     }
 
     def end_headers(self):
+        """Inject CORS, COOP/COEP isolation, and cache-control headers before flushing."""
         origin = (self.headers.get("Origin") or "").strip()
         extra_origins = [o.strip() for o in (os.environ.get("APPS_ALLOWED_ORIGINS", "") + "," + os.environ.get("GSS_ALLOWED_ORIGINS", "")).split(",") if o.strip()]
         allowed = {*self.ALLOWED_ORIGINS, "https://distantvision85-svg.github.io", *extra_origins}
+        # Only permit arbitrary localhost ports during local development (K_SERVICE is set on Cloud Run).
         is_prod = bool(os.environ.get("K_SERVICE"))
         if origin in allowed or (not is_prod and origin.startswith(("http://localhost:", "http://127.0.0.1:"))):
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -218,6 +282,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Chat-Token")
+        # COOP + COEP enable SharedArrayBuffer for client-side WASM CAD/audio workers.
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "credentialless")
         if self.path.split("?")[0].endswith((".js", ".html", "/")):
@@ -225,10 +290,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_OPTIONS(self):
+        """Respond to CORS preflight requests with HTTP 204."""
         self.send_response(204)
         self.end_headers()
 
     def _send_json(self, obj: dict, status: int = 200):
+        """Serialize `obj` as UTF-8 JSON and write the HTTP response."""
         raw = json.dumps(obj).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -237,6 +304,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
         self.wfile.write(raw)
 
     def _read_json(self) -> dict:
+        """Read and parse the request body as JSON, enforcing a 25 MB size cap.
+
+        Returns:
+            Parsed JSON dictionary (defaults to `{}` on empty bodies).
+
+        Raises:
+            ValueError: If `Content-Length` exceeds 25 MB or JSON decoding fails.
+        """
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length > 25 * 1024 * 1024:
             raise ValueError("Payload exceeds 25 MB limit")
@@ -244,7 +319,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
         return json.loads(raw.decode("utf-8") or "{}")
 
     def _check_basic_auth(self) -> bool:
-        """HTTP Basic / Bearer Auth gate. Fails closed on Cloud Run when GSS_AUTH_PASS is unset."""
+        """Enforce HTTP Basic or Bearer token authentication for protected routes.
+
+        Fails closed with HTTP 503 on Cloud Run (`K_SERVICE` set) whenever both
+        `GSS_AUTH_PASS` and `GSS_API_TOKEN` are unset, unless explicitly
+        overridden with `GSS_ALLOW_UNAUTHENTICATED=1`. Uses constant-time
+        `hmac.compare_digest` for all secret comparisons.
+
+        Returns:
+            `True` if the request is authorized; `False` after sending a 401 or 503 response.
+        """
         expected_pass = os.environ.get("GSS_AUTH_PASS", "").strip()
         expected_token = os.environ.get("GSS_API_TOKEN", "").strip()
         if not expected_pass and not expected_token:
@@ -276,6 +360,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        """Route GET requests across public endpoints, authenticated APIs, and static files."""
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -288,13 +373,14 @@ class StudioHandler(SimpleHTTPRequestHandler):
                 "status": "ok",
                 "vision": get_vision_capabilities(),
                 "service": "apps-backend",
-                "version": "71.3.8",
+                "version": "71.3.9",
                 "workers": JOB_MANAGER.max_workers if JOB_MANAGER else 0,
                 "cad": get_cad_capabilities(),
                 "segmentation": get_segmentation_capabilities(),
                 "retrieval": get_retrieval_capabilities(),
                 "ultra_amp_chat": get_ultra_amp_chat_capabilities(),
             })
+        # Public/self-authenticated routes bypass Basic/Bearer auth below.
         if path.startswith("/api/dvg/proxy/"):
             return handle_dvg_get(self, path, parsed.query)
         if path.startswith("/api/ultra-amp/chat/") or path.startswith("/api/retro-amp/chat/"):
@@ -337,6 +423,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def _stream_job_sse(self, job_id: str):
+        """Stream job status snapshots as Server-Sent Events until completion or disconnect."""
         q = JOB_MANAGER.subscribe(job_id) if JOB_MANAGER else None
         if q is None:
             return self._send_json({"error": f"Job not found: {job_id}"}, status=404)
@@ -357,6 +444,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     if event.get("status") in ("completed", "failed"):
                         break
                 except queue.Empty:
+                    # Emit SSE comment keepalive so Cloud Run/proxies don't drop idle streams.
                     self.wfile.write(b": keepalive\n\n")
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -365,8 +453,10 @@ class StudioHandler(SimpleHTTPRequestHandler):
             JOB_MANAGER.unsubscribe(job_id, q)
 
     def do_POST(self):
+        """Route POST requests to chat, memory, DVG, CAD, vision, retrieval, and AI handlers."""
         parsed = urlparse(self.path)
         path = parsed.path
+        # Ultra-Amp chat enforces its own per-device X-Chat-Token session auth.
         if path.startswith("/api/ultra-amp/chat/") or path.startswith("/api/retro-amp/chat/"):
             try:
                 body = self._read_json()
@@ -494,6 +584,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
                     try:
                         g_res = _call_ai_gemini(model)
                     except _uerr.HTTPError as he404:
+                        # Auto-fallback to the newest available Gemini Flash model if a pinned slug is retired.
                         if he404.code != 404:
                             raise
                         ml = json.loads(_ureq.urlopen(f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}", timeout=15).read().decode()).get("models", [])
@@ -661,6 +752,11 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return self._send_json({"error": str(exc)}, status=500)
 
     def _handle_trace(self, body: dict):
+        """Decode an uploaded or local image and run calibrated contour tracing.
+
+        Writes base64 uploads to a temporary PNG file and guarantees cleanup in
+        a `finally` block so Cloud Run's ephemeral `/tmp` filesystem does not fill up.
+        """
         temp_path = None
         try:
             image_path = body.get("image_path")
@@ -698,6 +794,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
 
 def main():
+    """Parse CLI arguments, initialize `JobManager`, and run the HTTP server."""
     global JOB_MANAGER
     ap = argparse.ArgumentParser(description="Gun-Smith Studio v70 Backend Server")
     ap.add_argument("--host", default="127.0.0.1")

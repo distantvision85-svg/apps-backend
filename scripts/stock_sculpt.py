@@ -1,8 +1,23 @@
+"""Stage-2 `build123d` sculpt operations and modular prismatic chassis builder.
+
+Bridges AI Stock Designer `stock_spec` JSON payloads into `cad_engine`:
+- `normalize_stock_spec`: Maps `x_in`/`top_y_in`/`width_in` stations to `cad_engine` keys.
+- `build_modern_chassis_solid`: Constructs CNC aluminum/magnesium chassis geometry
+  (cradle, forend, ARCA dovetail, M-LOK slots, grip tang, butt beam, bag rider).
+- `apply_organic_sculpt_ops`: Carves cheek flats, cheekpiece/shadowline undercuts,
+  comb flutes, and vintage military hardware cutouts on lofted wood blanks.
+"""
+
 INCH_TO_MM = 25.4
 
 
 def normalize_stock_spec(recipe: dict) -> dict:
-    """Adapt Vintage/Traditional/Modern stock_spec into cad_engine station format."""
+    """Adapt a Vintage/Traditional/Modern `stock_spec` payload into `cad_engine` station format.
+
+    Returns `recipe` unchanged if no `stock_spec` dict is present; otherwise
+    returns a merged copy with normalized `stations`, `category`, `engine`,
+    `free_float_in`, and `two_piece` flags.
+    """
     spec = recipe.get("stock_spec")
     if not isinstance(spec, dict):
         return recipe
@@ -31,7 +46,16 @@ def normalize_stock_spec(recipe: dict) -> dict:
 
 
 def build_modern_chassis_solid(bd, recipe: dict, s: float = INCH_TO_MM):
-    """Build modular prismatic CNC chassis solid in build123d."""
+    """Build a modular prismatic CNC chassis solid in `build123d` (scaled by `s` mm/in).
+
+    Args:
+        bd: Imported `build123d` module.
+        recipe: Normalized CAD recipe containing `stock_spec.modules`.
+        s: Unit scale factor from inches to millimeters (default `25.4`).
+
+    Returns:
+        Combined `build123d` solid ready for barrel/receiver boolean inletting.
+    """
     spec = recipe.get("stock_spec") or {}
     mods = spec.get("modules") or {}
     fore = mods.get("forend") or {}
@@ -75,7 +99,11 @@ def build_modern_chassis_solid(bd, recipe: dict, s: float = INCH_TO_MM):
 
 
 def apply_organic_sculpt_ops(bd, stock_solid, recipe: dict, s: float = INCH_TO_MM):
-    """Stage-2 sculpt & hardware ops on the smooth base blank loft."""
+    """Apply Stage-2 sculpt and hardware boolean ops onto the lofted wood blank.
+
+    Best-effort wrapper: if an OpenCASCADE boolean fails on extreme user
+    dimensions, returns the last valid solid rather than aborting compilation.
+    """
     spec = recipe.get("stock_spec") or {}
     cat = recipe.get("category", spec.get("category", "traditional"))
     sculpt = spec.get("sculpt_ops") or {}
